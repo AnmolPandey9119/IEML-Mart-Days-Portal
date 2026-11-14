@@ -1066,3 +1066,76 @@
      pointer-events: none;
    }
    @media (max-width: 900px) { body::before { width: 100vw; opacity: 0.07; } }
+   /* ==========================================================
+      Mart Owners / Quick-links / Owner analytics additions
+      ========================================================== */
+
+   .panel-sub { margin: -8px 0 16px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+
+   /* Overview quick-link cards (buyer form + mart owner form) */
+   .link-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+   .link-card {
+     position: relative; overflow: hidden;
+     background: linear-gradient(180deg, #fffdf9 0%, #fff8ec 100%);
+     border: 1px solid var(--border); border-radius: 16px; padding: 18px 18px 16px;
+     display: flex; flex-direction: column; gap: 12px;
+     transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+   }
+   .link-card::before {
+     content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px;
+     background: linear-gradient(180deg, var(--pink), var(--pink-dark));
+   }
+   .link-card:nth-child(2)::before { background: linear-gradient(180deg, #266443, #143723); }
+   .link-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); border-color: var(--gold-soft); }
+   .link-card-head { display: flex; gap: 12px; align-items: flex-start; }
+   .link-card-icon {
+     width: 38px; height: 38px; flex: 0 0 38px; border-radius: 11px;
+     display: grid; place-items: center; background: var(--pink-bg); color: var(--pink-dark);
+   }
+   .link-card:nth-child(2) .link-card-icon { background: var(--success-bg); color: var(--success); }
+   .link-card-icon .icon { width: 19px; height: 19px; }
+   .link-card-title { font-family: var(--font-display); font-size: 21px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: var(--pink-deep); line-height: 1.15; }
+   .link-card-desc { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+   .link-card-url {
+     display: block; font-size: 12.5px; font-weight: 600; color: var(--green);
+     background: #fff; border: 1.5px dashed var(--gold-soft); border-radius: 10px;
+     padding: 9px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none;
+   }
+   .link-card-url:hover { background: var(--pink-soft); }
+   .link-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+   .link-card-actions .btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+
+   /* Mart Owners page */
+   .owner-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+   .mini-stat {
+     background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 16px;
+     display: flex; flex-direction: column; gap: 2px; box-shadow: var(--shadow);
+   }
+   .mini-stat-num { font-family: var(--font-display); font-size: 30px; font-weight: 800; color: var(--pink-dark); line-height: 1.05; font-variant-numeric: tabular-nums; }
+   .mini-stat:nth-child(2) .mini-stat-num { color: var(--success); }
+   .mini-stat:nth-child(3) .mini-stat-num { color: #b3690a; }
+   .mini-stat:nth-child(4) .mini-stat-num { color: var(--green); }
+   .mini-stat-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+   .toolbar .field-grow { flex: 1 1 260px; }
+   .toolbar .field-grow input { width: 100%; }
+   .pill.maybe { background: #fbecd0; color: #8f5a06; }
+   .muted-dash { color: #c4b5a2; }
+   .mart-no { font-family: var(--font-display); font-size: 16px; letter-spacing: 0.04em; color: var(--pink-dark); white-space: nowrap; }
+   .row-actions { white-space: nowrap; }
+   .row-actions .btn { padding: 6px 10px; font-size: 12px; }
+   .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+   .analytics-tabs .status-tab { display: inline-flex; align-items: center; gap: 7px; }
+   .analytics-tabs .status-tab .icon { width: 14px; height: 14px; }
+
+   @media (max-width: 760px) {
+     .link-card-grid { grid-template-columns: 1fr; }
+     .owner-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+     .field-row { grid-template-columns: 1fr; gap: 0; }
+     .link-card-actions .btn { flex: 1 1 auto; justify-content: center; }
+   }
+
+   @media (min-width: 1180px) {
+     .stat-grid.stat-grid-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+     .stat-grid.stat-grid-6 .stat-card .num { font-size: 34px; }
+   }

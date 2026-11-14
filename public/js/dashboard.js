@@ -40,6 +40,10 @@ const ICON_PATHS = {
   receipt: '<path d="M6 3h12v18l-2-1.3-2 1.3-2-1.3-2 1.3-2-1.3-2 1.3z"/><path d="M9 8h6"/><path d="M9 12h6"/>',
   barChart: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M4 20h16"/>',
   alertTriangle: '<path d="M12 3.5 21.5 20h-19L12 3.5z"/><path d="M12 9.5v4.5"/><circle cx="12" cy="17" r="0.9" fill="currentColor" stroke="none"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+  external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>',
+  sheet: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 9v12"/>',
+  door: '<path d="M5 21V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v17"/><path d="M3 21h18"/><circle cx="12.5" cy="12" r="0.9" fill="currentColor" stroke="none"/>',
   upload: '<path d="M12 20V9"/><path d="M7 13l5-5 5 5"/><path d="M4 20h16"/>',
 };
 function ic(name) {
@@ -54,12 +58,15 @@ const buyersState = {
 };
 const ownersState = {
   page: 1, pageSize: 25, total: 0, rows: [],
+  q: "", martNo: "", openMart: "", domesticInterest: "",
   urn: "", fullName: "", companyName: "", category: "", mobile: "", email: "",
 };
 const OWNER_CHIP_FIELDS = {
+  q: "Search", martNo: "Mart No.", openMart: "Open Mart", domesticInterest: "Domestic Interest",
   urn: "URN", fullName: "Full Name", companyName: "Company",
   category: "Category", mobile: "Mobile", email: "Email",
 };
+let analyticsTab = "buyers";
 function ownerFilterParams() {
   const params = new URLSearchParams();
   Object.keys(OWNER_CHIP_FIELDS).forEach((k) => { if (ownersState[k]) params.set(k, ownersState[k]); });
@@ -156,33 +163,74 @@ function fmtDate(val) {
 // ---------------------------------------------------------------------
 // Overview
 // ---------------------------------------------------------------------
+function linkCardHTML({ icon, title, desc, url, viewKey, viewLabel }) {
+  return `
+    <div class="link-card">
+      <div class="link-card-head">
+        <span class="link-card-icon">${ic(icon)}</span>
+        <div>
+          <div class="link-card-title">${esc(title)}</div>
+          <div class="link-card-desc">${esc(desc)}</div>
+        </div>
+      </div>
+      <a class="link-card-url" href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>
+      <div class="link-card-actions">
+        <button class="btn" data-copy="${esc(url)}">${ic('copy')} <span>Copy link</span></button>
+        <a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${ic('external')} Open form</a>
+        <button class="btn primary" onclick="setView('${viewKey}')">${esc(viewLabel)} →</button>
+      </div>
+    </div>`;
+}
+
 async function renderOverview() {
   pageTitle.textContent = "Overview";
   viewArea.innerHTML = `<div class="loading-state">Loading…</div>`;
   try {
-    const [buyersRes, ownersRes, analytics, printSummary] = await Promise.all([
+    const [buyersRes, ownersRes, analytics, ownerAnalytics, printSummary] = await Promise.all([
       fetch("/api/buyers?pageSize=1").then((r) => r.json()),
       fetch("/api/mart-owners?pageSize=1").then((r) => r.json()),
       fetch("/api/analytics/buyers").then((r) => r.json()),
+      fetch("/api/analytics/owners").then((r) => r.json()).catch(() => ({})),
       fetch("/api/print-history/summary").then((r) => r.json()).catch(() => ({ totalPrints: 0, todayPrints: 0 })),
     ]);
     viewArea.innerHTML = `
-      <div class="stat-grid">
+      <div class="stat-grid stat-grid-6">
         <div class="stat-card"><div class="stat-card-icon">${ic('users')}</div><div class="num">${buyersRes.total ?? 0}</div><div class="label">Total Registered Buyers</div></div>
         <div class="stat-card"><div class="stat-card-icon">${ic('checkCircle')}</div><div class="num">${analytics.attended ?? 0}</div><div class="label">Checked In at Mart</div></div>
         <div class="stat-card"><div class="stat-card-icon">${ic('clock')}</div><div class="num">${analytics.notAttended ?? 0}</div><div class="label">Yet to Arrive</div></div>
-        <div class="stat-card"><div class="stat-card-icon">${ic('store')}</div><div class="num">${ownersRes.total ?? 0}</div><div class="label">Mart Owners on File</div></div>
+        <div class="stat-card"><div class="stat-card-icon">${ic('store')}</div><div class="num">${ownersRes.total ?? 0}</div><div class="label">Mart Owners Registered</div></div>
+        <div class="stat-card"><div class="stat-card-icon">${ic('door')}</div><div class="num">${ownerAnalytics.openYes ?? 0}</div><div class="label">Opening Mart on Event Days</div></div>
         <div class="stat-card"><div class="stat-card-icon">${ic('printer')}</div><div class="num">${printSummary.totalPrints ?? 0}</div><div class="label">Total Badges Printed</div></div>
-        <div class="stat-card"><div class="stat-card-icon">${ic('calendar')}</div><div class="num">${printSummary.todayPrints ?? 0}</div><div class="label">Printed Today</div></div>
       </div>
       <div class="panel">
         <h3>${ic('link')} Quick links</h3>
-        <p style="font-size:13px;color:var(--muted);margin:0 0 10px;">
-          Public buyer registration form: <a href="${esc(branding.registrationUrl)}" target="_blank" rel="noopener">${esc(branding.registrationUrl)}</a>
-        </p>
-        <button class="btn primary" onclick="setView('buyers')">Go to buyers →</button>
+        <p class="panel-sub">Public registration forms — share these with buyers and mart owners.</p>
+        <div class="link-card-grid">
+          ${linkCardHTML({
+            icon: "users", title: "Buyer registration form",
+            desc: "For domestic & overseas buyers visiting Mart Sourcing Days.",
+            url: branding.registrationUrl, viewKey: "buyers", viewLabel: "Go to buyers",
+          })}
+          ${linkCardHTML({
+            icon: "store", title: "Mart Owner form",
+            desc: "For mart owners — Mart No., event-day opening and buyer interest.",
+            url: branding.ownerRegistrationUrl, viewKey: "martOwners", viewLabel: "Go to mart owners",
+          })}
+        </div>
       </div>
     `;
+    viewArea.querySelectorAll("[data-copy]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const label = btn.querySelector("span");
+        try {
+          await navigator.clipboard.writeText(btn.dataset.copy);
+          label.textContent = "Copied!";
+        } catch (_) {
+          label.textContent = "Press Ctrl+C";
+        }
+        setTimeout(() => { label.textContent = "Copy link"; }, 1600);
+      });
+    });
   } catch (err) {
     viewArea.innerHTML = `<div class="empty-state">Could not load overview. ${esc(err.message)}</div>`;
   }
@@ -1115,28 +1163,84 @@ function renderBulkHistoryList(batches) {
 // ---------------------------------------------------------------------
 // Mart Owners
 // ---------------------------------------------------------------------
+const OWNER_YES_NO = ["Yes", "No"];
+const OWNER_DOMESTIC = ["Yes", "Maybe", "No"];
+
+function answerPill(val) {
+  if (!val) return `<span class="muted-dash">—</span>`;
+  const cls = { Yes: "yes", No: "no", Maybe: "maybe" }[val] || "no";
+  return `<span class="pill ${cls}">${esc(val)}</span>`;
+}
+
+async function exportOwners(kind, btn) {
+  const params = ownerFilterParams();
+  if (kind === "csv") {
+    window.location.href = "/api/mart-owners/export?" + params.toString();
+    return;
+  }
+  const original = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = `${ic('sheet')} Preparing…`;
+  try {
+    params.set("format", "json");
+    const res = await fetch("/api/mart-owners/export?" + params.toString());
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Export failed.");
+    if (typeof XLSX === "undefined") throw new Error("Excel library did not load — try CSV instead.");
+    const header = data.columns.map((c) => c.label);
+    const body = data.rows.map((r) =>
+      data.columns.map((c) => (c.key === "created_at" && r[c.key] ? fmtDate(r[c.key]) : r[c.key] ?? ""))
+    );
+    const ws = XLSX.utils.aoa_to_sheet([header, ...body]);
+    ws["!cols"] = header.map((h, i) => ({
+      wch: Math.min(40, Math.max(h.length + 2, ...body.slice(0, 200).map((row) => String(row[i] || "").length + 2))),
+    }));
+    ws["!freeze"] = { xSplit: 0, ySplit: 1 };
+    ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: body.length, c: header.length - 1 } }) };
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Mart Owners");
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `mart-owners-${stamp}.xlsx`);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = original;
+  }
+}
+
 function renderOwners() {
   pageTitle.textContent = "Mart Owners";
   headerActions.innerHTML = `
-    <button class="btn" id="exportOwnersBtn">${ic('download')} Export CSV</button>
+    <button class="btn" id="exportOwnersCsvBtn">${ic('download')} CSV</button>
+    <button class="btn" id="exportOwnersXlsxBtn">${ic('sheet')} Export Excel</button>
     <button class="btn primary" id="addOwnerBtn">+ Add Mart Owner</button>
   `;
   document.getElementById("addOwnerBtn").addEventListener("click", () => openOwnerModal());
-  document.getElementById("exportOwnersBtn").addEventListener("click", () => {
-    window.location.href = "/api/mart-owners/export?" + ownerFilterParams().toString();
-  });
+  document.getElementById("exportOwnersCsvBtn").addEventListener("click", (e) => exportOwners("csv", e.currentTarget));
+  document.getElementById("exportOwnersXlsxBtn").addEventListener("click", (e) => exportOwners("xlsx", e.currentTarget));
+
+  const selectOpts = (list, cur) =>
+    `<option value="">All</option>` + list.map((v) => `<option value="${v}" ${cur === v ? "selected" : ""}>${v}</option>`).join("");
 
   viewArea.innerHTML = `
+    <div class="owner-summary" id="ownerSummary"></div>
     <div class="toolbar">
-      <div class="field-mini"><label>URN</label><input type="text" id="oUrn" value="${esc(ownersState.urn)}" /></div>
+      <div class="field-mini field-grow"><label>Quick search</label><input type="text" id="oQ" value="${esc(ownersState.q)}" placeholder="Name, company, mart no., mobile or email" /></div>
+      <div class="field-mini"><label>Mart No.</label><input type="text" id="oMartNo" value="${esc(ownersState.martNo)}" /></div>
+      <div class="field-mini"><label>Open Mart on Event Days</label><select id="oOpenMart">${selectOpts(OWNER_YES_NO, ownersState.openMart)}</select></div>
+      <div class="field-mini"><label>Domestic Buyers Interest</label><select id="oDomestic">${selectOpts(OWNER_DOMESTIC, ownersState.domesticInterest)}</select></div>
+      <div class="field-mini"><label>Company</label><input type="text" id="oCompanyName" value="${esc(ownersState.companyName)}" /></div>
       <div class="field-mini"><label>Full Name</label><input type="text" id="oFullName" value="${esc(ownersState.fullName)}" /></div>
-      <div class="field-mini"><label>Company Name</label><input type="text" id="oCompanyName" value="${esc(ownersState.companyName)}" /></div>
-      <div class="field-mini"><label>Category</label><input type="text" id="oCategory" value="${esc(ownersState.category)}" /></div>
       <div class="field-mini"><label>Mobile</label><input type="text" id="oMobile" value="${esc(ownersState.mobile)}" /></div>
       <div class="field-mini"><label>Email</label><input type="text" id="oEmail" value="${esc(ownersState.email)}" /></div>
     </div>
     <div class="filters-summary">
       <span class="result-count" id="ownerResultCount"></span>
+      <div class="filters-chip-box" id="ownerChipBox" style="display:none;">
+        <div class="filter-chips" id="ownerChips"></div>
+        <button class="clear-all-btn" id="ownerClearAll">${ic('trash')} Clear</button>
+      </div>
     </div>
     <div class="table-wrap">
       <div class="table-scroll"><div id="ownerTableArea"><div class="loading-state">Loading…</div></div></div>
@@ -1165,25 +1269,30 @@ function renderOwners() {
     loadOwners();
   });
 
-  // Each field filters ONLY its own column — no combined search box.
+  // Each field filters ONLY its own column; text boxes are debounced.
   let searchTimer;
-  const wireOwnerFilter = (id, stateKey) => {
+  const wireOwnerFilter = (id, stateKey, immediate) => {
     const el = document.getElementById(id);
-    el.addEventListener("input", () => {
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
-        ownersState[stateKey] = el.value;
-        ownersState.page = 1;
-        loadOwners();
-      }, 350);
-    });
+    const apply = () => { ownersState[stateKey] = el.value; ownersState.page = 1; loadOwners(); };
+    if (immediate) { el.addEventListener("change", apply); return; }
+    el.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(apply, 350); });
   };
-  wireOwnerFilter("oUrn", "urn");
-  wireOwnerFilter("oFullName", "fullName");
+  wireOwnerFilter("oQ", "q");
+  wireOwnerFilter("oMartNo", "martNo");
+  wireOwnerFilter("oOpenMart", "openMart", true);
+  wireOwnerFilter("oDomestic", "domesticInterest", true);
   wireOwnerFilter("oCompanyName", "companyName");
-  wireOwnerFilter("oCategory", "category");
+  wireOwnerFilter("oFullName", "fullName");
   wireOwnerFilter("oMobile", "mobile");
   wireOwnerFilter("oEmail", "email");
+
+  const clearIds = { q: "oQ", martNo: "oMartNo", openMart: "oOpenMart", domesticInterest: "oDomestic", companyName: "oCompanyName", fullName: "oFullName", mobile: "oMobile", email: "oEmail" };
+  document.getElementById("ownerClearAll").addEventListener("click", () => {
+    Object.keys(OWNER_CHIP_FIELDS).forEach((k) => { ownersState[k] = ""; });
+    Object.values(clearIds).forEach((id) => { document.getElementById(id).value = ""; });
+    ownersState.page = 1;
+    loadOwners();
+  });
 
   document.getElementById("ownerPrevPage").addEventListener("click", () => {
     if (ownersState.page > 1) { ownersState.page--; loadOwners(); }
@@ -1193,13 +1302,34 @@ function renderOwners() {
     if (ownersState.page < maxPage) { ownersState.page++; loadOwners(); }
   });
 
+  // Small at-a-glance strip above the filters (whole list, not filtered).
+  fetch("/api/analytics/owners").then((r) => r.json()).then((a) => {
+    const el = document.getElementById("ownerSummary");
+    if (!el || a.error) return;
+    el.innerHTML = `
+      <div class="mini-stat"><span class="mini-stat-num">${a.total}</span><span class="mini-stat-label">Mart owners</span></div>
+      <div class="mini-stat"><span class="mini-stat-num">${a.openYes}</span><span class="mini-stat-label">Opening on event days</span></div>
+      <div class="mini-stat"><span class="mini-stat-num">${a.domesticYes + a.domesticMaybe}</span><span class="mini-stat-label">Want domestic buyers</span></div>
+      <div class="mini-stat"><span class="mini-stat-num">${a.today}</span><span class="mini-stat-label">Registered today</span></div>`;
+  }).catch(() => {});
+
   loadOwners();
+}
+
+function renderOwnerChips() {
+  const box = document.getElementById("ownerChipBox");
+  const chips = document.getElementById("ownerChips");
+  if (!box || !chips) return;
+  const active = Object.keys(OWNER_CHIP_FIELDS).filter((k) => ownersState[k]);
+  box.style.display = active.length ? "flex" : "none";
+  chips.innerHTML = active.map((k) => `<span class="filter-chip">${esc(OWNER_CHIP_FIELDS[k])}: <b>${esc(ownersState[k])}</b></span>`).join("");
 }
 
 async function loadOwners() {
   const area = document.getElementById("ownerTableArea");
   if (!area) return;
   area.innerHTML = `<div class="loading-state">Loading…</div>`;
+  renderOwnerChips();
   const params = ownerFilterParams();
   params.set("page", ownersState.page);
   params.set("pageSize", ownersState.pageSize);
@@ -1212,25 +1342,29 @@ async function loadOwners() {
     ownersState.rows = data.rows;
 
     if (data.rows.length === 0) {
-      area.innerHTML = `<div class="empty-state">No mart owners added yet. Click "+ Add Mart Owner" once you have the list.</div>`;
+      const filtered = Object.keys(OWNER_CHIP_FIELDS).some((k) => ownersState[k]);
+      area.innerHTML = `<div class="empty-state">${filtered ? "No mart owners match these filters." : "No mart owners yet. They appear here automatically as soon as someone submits the Mart Owner form."}</div>`;
     } else {
       area.innerHTML = `
         <table>
-          <thead><tr><th>URN</th><th>Full Name</th><th>Company</th><th>Category</th><th>Mobile</th><th>Email</th><th>Notes</th><th>Added On</th><th></th></tr></thead>
+          <thead><tr>
+            <th>Mart No.</th><th>Full Name</th><th>Company</th><th>Mobile</th><th>Email</th>
+            <th>Open Mart</th><th>Domestic Buyers</th><th>Registered On</th><th></th>
+          </tr></thead>
           <tbody>
             ${data.rows.map((row) => `
               <tr>
-                <td>${esc(row.urn)}</td>
+                <td><strong class="mart-no">${esc(row.martNo) || '<span class="muted-dash">—</span>'}</strong></td>
                 <td>${esc(row.full_name)}</td>
                 <td>${esc(row.company_name)}</td>
-                <td>${esc(row.category)}</td>
                 <td>${esc(row.mobile_number)}</td>
                 <td>${esc(row.email)}</td>
-                <td>${esc(row.notes)}</td>
+                <td>${answerPill(row.openMart)}</td>
+                <td>${answerPill(row.domesticInterest)}</td>
                 <td>${fmtDate(row.created_at)}</td>
-                <td>
-                  <button class="btn" data-edit="${row.id}">Edit</button>
-                  <button class="btn" data-delete="${row.id}">Delete</button>
+                <td class="row-actions">
+                  <button class="btn" data-edit="${row.id}">${ic('edit')} Edit</button>
+                  <button class="btn" data-delete="${row.id}">${ic('trash')}</button>
                 </td>
               </tr>
             `).join("")}
@@ -1274,27 +1408,42 @@ function openOwnerModal(row) {
   ownerModalTitle.textContent = row ? "Edit Mart Owner" : "Add Mart Owner";
   ownerModalError.textContent = "";
   const f = (key) => esc(row ? row[key] : "");
+  const sel = (id, list, cur) =>
+    `<select id="${id}"><option value="">Not answered</option>${list.map((v) => `<option value="${v}" ${cur === v ? "selected" : ""}>${v}</option>`).join("")}</select>`;
   ownerModalBody.innerHTML = `
-    <div class="field"><label>URN</label><input type="text" id="ownerUrn" value="${f("urn")}" placeholder="Optional reference number" /></div>
+    <div class="field-row">
+      <div class="field"><label>Mart No.</label><input type="text" id="ownerMartNo" value="${f("martNo")}" placeholder="e.g. A-12" /></div>
+      <div class="field"><label>URN</label><input type="text" id="ownerUrn" value="${f("urn")}" placeholder="Optional" /></div>
+    </div>
     <div class="field"><label>Full Name *</label><input type="text" id="ownerFullName" value="${f("full_name")}" /></div>
     <div class="field"><label>Company Name</label><input type="text" id="ownerCompanyName" value="${f("company_name")}" /></div>
-    <div class="field"><label>Category</label><input type="text" id="ownerCategory" value="${f("category")}" placeholder="e.g. Home Decor, Fashion Jewelry" /></div>
-    <div class="field"><label>Mobile Number</label><input type="text" id="ownerMobile" value="${f("mobile_number")}" /></div>
-    <div class="field"><label>Email</label><input type="text" id="ownerEmail" value="${f("email")}" /></div>
-    <div class="field"><label>Notes</label><input type="text" id="ownerNotes" value="${f("notes")}" /></div>
+    <div class="field-row">
+      <div class="field"><label>Mobile Number</label><input type="text" id="ownerMobile" value="${f("mobile_number")}" /></div>
+      <div class="field"><label>Email</label><input type="text" id="ownerEmail" value="${f("email")}" /></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Opening Mart on Event Days?</label>${sel("ownerOpenMart", OWNER_YES_NO, row ? row.openMart : "")}</div>
+      <div class="field"><label>Interested in Domestic Buyers?</label>${sel("ownerDomestic", OWNER_DOMESTIC, row ? row.domesticInterest : "")}</div>
+    </div>
+    <div class="field"><label>Category</label><input type="text" id="ownerCategory" value="${f("category")}" placeholder="e.g. Mart Owner" /></div>
+    <div class="field"><label>Other notes</label><input type="text" id="ownerNotes" value="${f("extraNotes")}" /></div>
   `;
   ownerModalBackdrop.classList.add("show");
 }
 document.getElementById("ownerModalCancel").addEventListener("click", () => ownerModalBackdrop.classList.remove("show"));
 document.getElementById("ownerModalSave").addEventListener("click", async () => {
+  const val = (id) => document.getElementById(id).value.trim();
   const body = {
-    urn: document.getElementById("ownerUrn").value.trim(),
-    full_name: document.getElementById("ownerFullName").value.trim(),
-    company_name: document.getElementById("ownerCompanyName").value.trim(),
-    category: document.getElementById("ownerCategory").value.trim(),
-    mobile_number: document.getElementById("ownerMobile").value.trim(),
-    email: document.getElementById("ownerEmail").value.trim(),
-    notes: document.getElementById("ownerNotes").value.trim(),
+    urn: val("ownerUrn"),
+    full_name: val("ownerFullName"),
+    company_name: val("ownerCompanyName"),
+    category: val("ownerCategory"),
+    mobile_number: val("ownerMobile"),
+    email: val("ownerEmail"),
+    martNo: val("ownerMartNo"),
+    openMart: val("ownerOpenMart"),
+    domesticInterest: val("ownerDomestic"),
+    extraNotes: val("ownerNotes"),
   };
   if (!body.full_name) {
     ownerModalError.textContent = "Full name is required.";
@@ -1391,9 +1540,8 @@ function makeLine(canvasId, labels, dailyValues, cumulativeValues, key) {
   });
 }
 
-async function renderAnalytics() {
-  pageTitle.textContent = "Analytics";
-  viewArea.innerHTML = `<div class="loading-state">Loading analytics…</div>`;
+async function renderBuyerAnalytics(body) {
+  body.innerHTML = `<div class="loading-state">Loading analytics…</div>`;
   try {
     const data = await fetch("/api/analytics/buyers").then((r) => r.json());
     const turnoutPct = data.total ? Math.round((data.attended / data.total) * 100) : 0;
@@ -1405,7 +1553,7 @@ async function renderAnalytics() {
     let running = 0;
     const cumulative = (data.trend || []).map((r) => (running += r.count));
 
-    viewArea.innerHTML = `
+    body.innerHTML = `
       <div class="analytics-hero">
         <div class="hero-ring" style="--pct:${turnoutPct}">
           <svg class="hero-ring-svg" viewBox="0 0 120 120">
@@ -1514,7 +1662,118 @@ async function renderAnalytics() {
       makeHBar("chkKnownThrough", data.byKnownThrough.map((r) => r.label), data.byKnownThrough.map((r) => r.count), "knownThrough", "#8a5a2b");
     }
   } catch (err) {
-    viewArea.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    body.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+  }
+}
+
+
+function renderAnalytics() {
+  pageTitle.textContent = "Analytics";
+  headerActions.innerHTML = "";
+  viewArea.innerHTML = `
+    <div class="status-tabs analytics-tabs" id="analyticsTabs">
+      <button class="status-tab ${analyticsTab === "buyers" ? "active" : ""}" data-tab="buyers">${ic('users')} Buyers</button>
+      <button class="status-tab ${analyticsTab === "owners" ? "active" : ""}" data-tab="owners">${ic('store')} Mart Owners</button>
+    </div>
+    <div id="analyticsBody"></div>`;
+  const body = document.getElementById("analyticsBody");
+  document.getElementById("analyticsTabs").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tab]");
+    if (!btn || btn.dataset.tab === analyticsTab) return;
+    analyticsTab = btn.dataset.tab;
+    renderAnalytics();
+  });
+  if (analyticsTab === "owners") renderOwnerAnalytics(body);
+  else renderBuyerAnalytics(body);
+}
+
+async function renderOwnerAnalytics(body) {
+  body.innerHTML = `<div class="loading-state">Loading analytics…</div>`;
+  try {
+    const res = await fetch("/api/analytics/owners");
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || "Could not load analytics.");
+    const answered = d.openYes + d.openNo;
+    const openPct = answered ? Math.round((d.openYes / answered) * 100) : 0;
+    let running = 0;
+    const cumulative = (d.trend || []).map((r) => (running += r.count));
+    const OPEN_COLORS = { Yes: "#1f7a4d", No: "#b3261e", "Not answered": "#d9c9ae" };
+    const DOM_COLORS = { Yes: "#1f7a4d", Maybe: "#c98a1b", No: "#b3261e", "Not answered": "#d9c9ae" };
+    const empty = `<div class="empty-state">No data yet.</div>`;
+
+    body.innerHTML = `
+      <div class="analytics-hero">
+        <div class="hero-ring" style="--pct:${openPct}">
+          <svg class="hero-ring-svg" viewBox="0 0 120 120">
+            <defs>
+              <linearGradient id="ringGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#2f8a5a"/><stop offset="100%" stop-color="#143723"/>
+              </linearGradient>
+            </defs>
+            <circle class="ring-track" cx="60" cy="60" r="52"></circle>
+            <circle class="ring-fill" cx="60" cy="60" r="52"></circle>
+          </svg>
+          <div class="hero-ring-center">
+            <div class="hero-ring-pct">${openPct}%</div>
+            <div class="hero-ring-caption">Opening</div>
+          </div>
+        </div>
+        <div class="hero-summary">
+          <p class="hero-summary-title">Mart Owner Snapshot</p>
+          <p class="hero-summary-text"><strong>${d.total}</strong> mart owner${d.total === 1 ? "" : "s"} registered${d.companies ? ` across <strong>${d.companies}</strong> companies` : ""}. <strong>${d.openYes}</strong> will keep their mart open during Sourcing Days${d.domesticYes + d.domesticMaybe ? `, and <strong>${d.domesticYes + d.domesticMaybe}</strong> want to meet domestic volume buyers` : ""}.</p>
+        </div>
+      </div>
+
+      <div class="stat-grid stat-grid-6">
+        <div class="stat-card"><div class="stat-card-icon">${ic('store')}</div><div class="num">${d.total}</div><div class="label">Mart owners</div></div>
+        <div class="stat-card"><div class="stat-card-icon">${ic('checkCircle')}</div><div class="num">${d.openYes}</div><div class="label">Opening on event days</div></div>
+        <div class="stat-card"><div class="stat-card-icon">${ic('clock')}</div><div class="num">${d.openNo}</div><div class="label">Not opening</div></div>
+        <div class="stat-card"><div class="stat-card-icon">${ic('target')}</div><div class="num">${d.domesticYes}</div><div class="label">Want domestic buyers</div></div>
+        <div class="stat-card"><div class="stat-card-icon">${ic('megaphone')}</div><div class="num">${d.domesticMaybe}</div><div class="label">Maybe interested</div></div>
+        <div class="stat-card"><div class="stat-card-icon">${ic('calendar')}</div><div class="num">${d.today}</div><div class="label">Registered today</div></div>
+      </div>
+
+      <div class="charts-grid">
+        <div class="panel chart-card">
+          <h3>${ic('door')} Opening Mart During Sourcing Days</h3>
+          <p class="chart-card-sub">How many owners will keep their mart open on the event days.</p>
+          ${d.byOpenMart.length ? `<div class="chart-wrap chart-wrap-sm"><canvas id="chkOwnerOpen"></canvas></div>` : empty}
+        </div>
+        <div class="panel chart-card">
+          <h3>${ic('users')} Interest in Domestic Volume Buyers</h3>
+          <p class="chart-card-sub">Owners who want to be introduced to domestic volume buyers.</p>
+          ${d.byDomesticInterest.length ? `<div class="chart-wrap chart-wrap-sm"><canvas id="chkOwnerDomestic"></canvas></div>` : empty}
+        </div>
+        <div class="panel chart-card chart-card-wide">
+          <h3>${ic('trendingUp')} Owner Registrations Over Time</h3>
+          <p class="chart-card-sub">Daily form submissions (solid line) against the running total (dashed line).</p>
+          ${d.trend.length ? `<div class="chart-wrap"><canvas id="chkOwnerTrend"></canvas></div>` : empty}
+        </div>
+        ${d.byCategory.length > 1 ? `
+        <div class="panel chart-card chart-card-wide">
+          <h3>${ic('tag')} By Category</h3>
+          <p class="chart-card-sub">How mart owners split across categories.</p>
+          <div class="chart-wrap" style="height:${Math.max(180, d.byCategory.length * 34)}px"><canvas id="chkOwnerCategory"></canvas></div>
+        </div>` : ""}
+      </div>
+    `;
+
+    if (d.byOpenMart.length) {
+      makeDoughnut("chkOwnerOpen", d.byOpenMart.map((r) => r.label), d.byOpenMart.map((r) => r.count),
+        d.byOpenMart.map((r) => OPEN_COLORS[r.label] || "#7a6b7d"), "ownerOpen");
+    }
+    if (d.byDomesticInterest.length) {
+      makeDoughnut("chkOwnerDomestic", d.byDomesticInterest.map((r) => r.label), d.byDomesticInterest.map((r) => r.count),
+        d.byDomesticInterest.map((r) => DOM_COLORS[r.label] || "#7a6b7d"), "ownerDomestic");
+    }
+    if (d.trend.length) {
+      makeLine("chkOwnerTrend", d.trend.map((r) => r.label), d.trend.map((r) => r.count), cumulative, "ownerTrend");
+    }
+    if (d.byCategory.length > 1) {
+      makeHBar("chkOwnerCategory", d.byCategory.map((r) => r.label), d.byCategory.map((r) => r.count), "ownerCategory", "#8a5a2b");
+    }
+  } catch (err) {
+    body.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
   }
 }
 

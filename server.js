@@ -26,6 +26,7 @@ const BRANDING = {
   dateRange: process.env.EVENT_DATE_RANGE || "22–23 Oct 2026",
   venue: process.env.EVENT_VENUE || "India Expo Centre & Mart, Greater Noida, UP",
   registrationUrl: process.env.REGISTRATION_URL || "https://ieml-martdays-registration.vercel.app/",
+  ownerRegistrationUrl: process.env.OWNER_REGISTRATION_URL || "https://ieml-mart-owner.vercel.app/",
 };
 
 // ---------------------------------------------------------------------
@@ -969,6 +970,48 @@ app.get("/api/analytics/buyers", requireAuth, async (req, res) => {
 // manually (or via CSV import later) whenever the full list is ready.
 // ---------------------------------------------------------------------
 
+// The public Mart Owner form (ieml-mart-owner.vercel.app → backend
+// /mart-owner/register) stores three answers inside the single `notes`
+// column as:
+//   "Mart No: A-12 | Open Mart during Mart Sourcing Days: Yes | Interested in Domestic Volume Buyers: Maybe"
+// Rather than change that table, we parse those answers back out — in
+// SQL for filtering / analytics, in JS for display + export — so the
+// portal can show them as proper columns. Manually-added owners (no such
+// notes) simply show "—" for those three columns.
+const OWNER_SQL = {
+  martNo: `NULLIF(TRIM(SUBSTRING(notes FROM 'Mart No:\\s*([^|]*)')), '')`,
+  openMart: `NULLIF(TRIM(SUBSTRING(notes FROM 'Open Mart during Mart Sourcing Days:\\s*([^|]*)')), '')`,
+  domestic: `NULLIF(TRIM(SUBSTRING(notes FROM 'Interested in Domestic Volume Buyers:\\s*([^|]*)')), '')`,
+};
+
+function parseOwnerNotes(notes) {
+  const out = { martNo: "", openMart: "", domesticInterest: "", extraNotes: "" };
+  if (!notes) return out;
+  const extra = [];
+  String(notes).split("|").forEach((raw) => {
+    const part = raw.trim();
+    if (!part) return;
+    let m;
+    if ((m = part.match(/^Mart No:\s*(.*)$/i))) out.martNo = m[1].trim();
+    else if ((m = part.match(/^Open Mart during Mart Sourcing Days:\s*(.*)$/i))) out.openMart = m[1].trim();
+    else if ((m = part.match(/^Interested in Domestic Volume Buyers:\s*(.*)$/i))) out.domesticInterest = m[1].trim();
+    else extra.push(part);
+  });
+  out.extraNotes = extra.join(" | ");
+  return out;
+}
+function mapOwnerRow(row) {
+  return { ...row, ...parseOwnerNotes(row.notes) };
+}
+function composeOwnerNotes({ martNo, openMart, domesticInterest, extraNotes }) {
+  const parts = [];
+  if (martNo) parts.push(`Mart No: ${martNo}`);
+  if (openMart) parts.push(`Open Mart during Mart Sourcing Days: ${openMart}`);
+  if (domesticInterest) parts.push(`Interested in Domestic Volume Buyers: ${domesticInterest}`);
+  if (extraNotes) parts.push(extraNotes);
+  return parts.join(" | ");
+}
+
 // Each filter is its OWN field — they combine with AND, same pattern as
 // buildVisitorWhere() for buyers (no more single combined search box).
 function buildOwnerWhere(query) {
@@ -980,6 +1023,11 @@ function buildOwnerWhere(query) {
     values.push(`%${val.trim()}%`);
     clauses.push(`${col} ILIKE $${values.length}`);
   };
+  const addExact = (expr, val) => {
+    if (!val || !String(val).trim()) return;
+    values.push(String(val).trim().toLowerCase());
+    clauses.push(`LOWER(${expr}) = $${values.length}`);
+  };
 
   addIlike("urn", query.urn);
   addIlike("full_name", query.fullName);
@@ -987,6 +1035,18 @@ function buildOwnerWhere(query) {
   addIlike("category", query.category);
   addIlike("mobile_number", query.mobile);
   addIlike("email", query.email);
+  addIlike(OWNER_SQL.martNo, query.martNo);
+  addExact(OWNER_SQL.openMart, query.openMart);
+  addExact(OWNER_SQL.domestic, query.domesticInterest);
+
+  // Quick-search box: matches name, company, mart no, mobile or email.
+  if (query.q && query.q.trim()) {
+    values.push(`%${query.q.trim()}%`);
+    const i = values.length;
+    clauses.push(
+      `(full_name ILIKE $${i} OR company_name ILIKE $${i} OR mobile_number ILIKE $${i} OR email ILIKE $${i} OR ${OWNER_SQL.martNo} ILIKE $${i})`
+    );
+  }
 
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   return { where, values };
@@ -1008,7 +1068,7 @@ app.get("/api/mart-owners", requireAuth, async (req, res) => {
       dataValues
     );
     const total = dataResult.rows.length ? parseInt(dataResult.rows[0].full_count, 10) : 0;
-    const rows = dataResult.rows.map(({ full_count, ...row }) => row);
+    const rows = dataResult.rows.map(({ full_count, ...row }) => mapOwnerRow(row));
     res.json({ rows, total, page, pageSize });
   } catch (err) {
     console.error("list mart_owners failed:", err.message);
@@ -1016,32 +1076,138 @@ app.get("/api/mart-owners", requireAuth, async (req, res) => {
   }
 });
 
+// Export — ?format=json returns the full filtered list for the browser
+// to turn into a formatted .xlsx (SheetJS, already bundled); the default
+// is a UTF-8 CSV. Both carry the same columns, in the same order.
+const OWNER_EXPORT_COLUMNS = [
+  ["urn", "URN"],
+  ["martNo", "Mart No."],
+  ["full_name", "Full Name"],
+  ["company_name", "Company"],
+  ["mobile_number", "Mobile"],
+  ["email", "Email"],
+  ["openMart", "Open Mart During Sourcing Days"],
+  ["domesticInterest", "Interested in Domestic Volume Buyers"],
+  ["category", "Category"],
+  ["extraNotes", "Other Notes"],
+  ["created_at", "Registered On"],
+];
 app.get("/api/mart-owners/export", requireAuth, async (req, res) => {
   const { where, values } = buildOwnerWhere(req.query);
   try {
     const result = await pool.query(`SELECT * FROM mart_owners ${where} ORDER BY created_at DESC`, values);
-    const headers = ["urn", "full_name", "company_name", "category", "mobile_number", "email", "notes", "created_at"];
+    const rows = result.rows.map(mapOwnerRow);
+    if (req.query.format === "json") {
+      return res.json({
+        columns: OWNER_EXPORT_COLUMNS.map(([key, label]) => ({ key, label })),
+        rows: rows.map((r) => {
+          const o = {};
+          OWNER_EXPORT_COLUMNS.forEach(([key]) => { o[key] = r[key] instanceof Date ? r[key].toISOString() : r[key] ?? ""; });
+          return o;
+        }),
+      });
+    }
     const escape = (val) => {
       if (val === null || val === undefined) return "";
-      return `"${String(val).replace(/"/g, '""')}"`;
+      let str = val instanceof Date ? val.toISOString() : String(val);
+      // Neutralise spreadsheet formula injection (=, @, or +/- followed by a
+      // non-digit at cell start) — but leave phone numbers like "+91 98…" alone.
+      if (/^[=@]/.test(str) || /^[+\-](?![\d\s])/.test(str)) str = "'" + str;
+      return `"${str.replace(/"/g, '""')}"`;
     };
-    const lines = [headers.join(",")];
-    for (const row of result.rows) {
-      lines.push(headers.map((h) => escape(row[h])).join(","));
+    const lines = [OWNER_EXPORT_COLUMNS.map(([, label]) => escape(label)).join(",")];
+    for (const row of rows) {
+      lines.push(OWNER_EXPORT_COLUMNS.map(([key]) => escape(row[key])).join(","));
     }
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", 'attachment; filename="mart-owners.csv"');
-    res.send("\uFEFF" + lines.join("\n"));
+    res.send("﻿" + lines.join("\n"));
   } catch (err) {
     console.error("export mart_owners failed:", err.message);
     res.status(500).json({ error: "Could not export mart owners.", detail: err.message });
   }
 });
 
+// Mart Owner analytics — mirrors /api/analytics/buyers.
+app.get("/api/analytics/owners", requireAuth, async (req, res) => {
+  try {
+    const labels = ["total", "openMart", "domestic", "trend", "category", "contact", "today"];
+    const results = await Promise.allSettled([
+      pool.query(`SELECT COUNT(*)::int AS count FROM mart_owners`),
+      pool.query(
+        `SELECT COALESCE(${OWNER_SQL.openMart}, 'Not answered') AS label, COUNT(*)::int AS count
+         FROM mart_owners GROUP BY 1 ORDER BY count DESC`
+      ),
+      pool.query(
+        `SELECT COALESCE(${OWNER_SQL.domestic}, 'Not answered') AS label, COUNT(*)::int AS count
+         FROM mart_owners GROUP BY 1 ORDER BY count DESC`
+      ),
+      pool.query(
+        `SELECT TO_CHAR(created_at, 'YYYY-MM-DD') AS label, COUNT(*)::int AS count
+         FROM mart_owners GROUP BY 1 ORDER BY 1`
+      ),
+      pool.query(
+        `SELECT COALESCE(NULLIF(TRIM(category), ''), 'Not specified') AS label, COUNT(*)::int AS count
+         FROM mart_owners GROUP BY 1 ORDER BY count DESC LIMIT 10`
+      ),
+      pool.query(
+        `SELECT COUNT(DISTINCT LOWER(NULLIF(TRIM(company_name), '')))::int AS companies,
+                COUNT(*) FILTER (WHERE NULLIF(TRIM(email), '') IS NOT NULL)::int AS with_email,
+                COUNT(*) FILTER (WHERE NULLIF(TRIM(mobile_number), '') IS NOT NULL)::int AS with_mobile
+         FROM mart_owners`
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS count FROM mart_owners
+         WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date`
+      ),
+    ]);
+    results.forEach((r, i) => {
+      if (r.status === "rejected") console.error(`owner analytics "${labels[i]}" failed:`, r.reason && r.reason.message);
+    });
+    const [total, openMart, domestic, trend, category, contact, today] = results.map((r) =>
+      r.status === "fulfilled" ? r.value : { rows: [] }
+    );
+    const count = (rows, label) => (rows.find((r) => r.label === label) || {}).count || 0;
+    const c = contact.rows[0] || {};
+    res.json({
+      total: total.rows[0] ? total.rows[0].count : 0,
+      today: today.rows[0] ? today.rows[0].count : 0,
+      openYes: count(openMart.rows, "Yes"),
+      openNo: count(openMart.rows, "No"),
+      domesticYes: count(domestic.rows, "Yes"),
+      domesticMaybe: count(domestic.rows, "Maybe"),
+      domesticNo: count(domestic.rows, "No"),
+      companies: c.companies || 0,
+      withEmail: c.with_email || 0,
+      withMobile: c.with_mobile || 0,
+      byOpenMart: openMart.rows,
+      byDomesticInterest: domestic.rows,
+      byCategory: category.rows,
+      trend: trend.rows,
+    });
+  } catch (err) {
+    console.error("owner analytics failed:", err.message);
+    res.status(500).json({ error: "Could not load owner analytics.", detail: err.message });
+  }
+});
+
 const MART_OWNER_FIELDS = ["urn", "full_name", "company_name", "category", "mobile_number", "email", "notes"];
+// The admin form edits Mart No / Open Mart / Domestic interest as real
+// fields; fold them (plus any extra notes) back into the single `notes`
+// column in exactly the format the public owner form writes.
+function applyOwnerStructuredNotes(body) {
+  const keys = ["martNo", "openMart", "domesticInterest", "extraNotes"];
+  if (!keys.some((k) => body[k] !== undefined)) return body;
+  return { ...body, notes: composeOwnerNotes({
+    martNo: String(body.martNo || "").trim(),
+    openMart: String(body.openMart || "").trim(),
+    domesticInterest: String(body.domesticInterest || "").trim(),
+    extraNotes: String(body.extraNotes || "").trim(),
+  }) };
+}
 
 app.post("/api/mart-owners", requireAuth, async (req, res) => {
-  const body = req.body || {};
+  const body = applyOwnerStructuredNotes(req.body || {});
   if (!body.full_name || !String(body.full_name).trim()) {
     return res.status(400).json({ error: "Full name is required." });
   }
@@ -1053,7 +1219,7 @@ app.post("/api/mart-owners", requireAuth, async (req, res) => {
       `INSERT INTO mart_owners (${cols.join(", ")}) VALUES (${placeholders.join(", ")}) RETURNING *`,
       values
     );
-    res.json({ success: true, row: result.rows[0] });
+    res.json({ success: true, row: mapOwnerRow(result.rows[0]) });
   } catch (err) {
     console.error("create mart_owner failed:", err.message);
     res.status(500).json({ error: "Could not save mart owner.", detail: err.message });
@@ -1061,7 +1227,7 @@ app.post("/api/mart-owners", requireAuth, async (req, res) => {
 });
 
 app.patch("/api/mart-owners/:id", requireAuth, async (req, res) => {
-  const body = req.body || {};
+  const body = applyOwnerStructuredNotes(req.body || {});
   const setClauses = [];
   const values = [];
   for (const field of MART_OWNER_FIELDS) {
@@ -1077,7 +1243,7 @@ app.patch("/api/mart-owners/:id", requireAuth, async (req, res) => {
       values
     );
     if (result.rowCount === 0) return res.status(404).json({ error: "Mart owner not found." });
-    res.json({ success: true, row: result.rows[0] });
+    res.json({ success: true, row: mapOwnerRow(result.rows[0]) });
   } catch (err) {
     console.error("update mart_owner failed:", err.message);
     res.status(500).json({ error: "Could not update mart owner.", detail: err.message });
