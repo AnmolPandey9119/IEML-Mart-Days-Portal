@@ -1066,7 +1066,7 @@ document.getElementById("bulkUploadModalSubmit").addEventListener("click", async
         ${data.whatsappEnabled
           ? `<br><b style="color:var(--success);">${data.whatsappSent} WhatsApp message${data.whatsappSent === 1 ? "" : "s"} sent.</b>`
           : `<br><span style="color:var(--warning, #b8860b);">WhatsApp not configured (AISENSY_API_KEY / AISENSY_CAMPAIGN_NAME missing) — no messages sent.</span>`}
-        ${data.whatsappFailedCount ? `<br><span style="color:var(--error);">${data.whatsappFailedCount} WhatsApp message${data.whatsappFailedCount === 1 ? "" : "s"} failed:</span>
+        ${data.whatsappAuthError ? `<br><b style="color:var(--error);">WhatsApp not sent for ${data.whatsappFailedCount} buyer${data.whatsappFailedCount === 1 ? "" : "s"}: AiSensy rejected the API key (401).</b><br><span style="font-size:12.5px;">${esc(data.whatsappFailed[0].error)}</span>` : data.whatsappFailedCount ? `<br><span style="color:var(--error);">${data.whatsappFailedCount} WhatsApp message${data.whatsappFailedCount === 1 ? "" : "s"} failed:</span>
           <ul style="margin:6px 0 0 18px;font-size:12.5px;">
             ${data.whatsappFailed.map((f) => `<li>Row ${f.row} (${esc(f.phone)}): ${esc(f.error)}</li>`).join("")}
           </ul>` : ""}

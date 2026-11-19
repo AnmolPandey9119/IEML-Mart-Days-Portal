@@ -574,9 +574,17 @@ function normalizePhoneForDupeCheck(val) {
 // A WhatsApp failure NEVER fails a row/upload — only counted and reported.
 // ---------------------------------------------------------------------
 const AISENSY_URL = process.env.AISENSY_API_URL || "https://backend.aisensy.com/campaign/t1/api/v2";
-function aisensyEnabled() {
-  return !!(process.env.AISENSY_API_KEY && process.env.AISENSY_CAMPAIGN_NAME);
+// Pasted env values often carry stray spaces/newlines/quotes (a very common
+// cause of AiSensy "401 Unauthorized"). Clean them before use.
+function cleanEnv(v) {
+  return String(v == null ? "" : v).trim().replace(/^["'`]+|["'`]+$/g, "").trim();
 }
+function aisensyKey() { return cleanEnv(process.env.AISENSY_API_KEY).replace(/^Bearer\s+/i, ""); }
+function aisensyCampaign() { return cleanEnv(process.env.AISENSY_CAMPAIGN_NAME); }
+function aisensyEnabled() {
+  return !!(aisensyKey() && aisensyCampaign());
+}
+const AISENSY_401_HINT = "AiSensy rejected the API key (401). Fix AISENSY_API_KEY on the server: copy the key from AiSensy dashboard -> Manage -> API Key (the Campaign API key, same one ieml-badgedesk uses), paste it with no quotes/spaces, then redeploy. Registrations were saved; no WhatsApp was sent.";
 // '+91 98765 43210' / '9876543210' / '0987…' -> '+919876543210'
 function normalizeWhatsAppPhone(raw) {
   raw = String(raw == null ? "" : raw).trim();
@@ -632,8 +640,8 @@ async function sendAisensyWelcome({ urn, fullName, phone }, ed) {
   const unknown = keys.filter((k) => !(k in values));
   if (unknown.length) return { ok: false, error: `AISENSY_PARAMS has unknown name(s): ${unknown.join(", ")}` };
   const payload = {
-    apiKey: process.env.AISENSY_API_KEY,
-    campaignName: process.env.AISENSY_CAMPAIGN_NAME,
+    apiKey: aisensyKey(),
+    campaignName: aisensyCampaign(),
     destination,
     userName: values.name,
     source: "Mart Days Registration",
@@ -652,6 +660,7 @@ async function sendAisensyWelcome({ urn, fullName, phone }, ed) {
     });
     if (!r.ok) {
       const t = await r.text().catch(() => "");
+      if (r.status === 401) return { ok: false, authError: true, error: AISENSY_401_HINT };
       return { ok: false, error: `AiSensy ${r.status}: ${t.slice(0, 200)}` };
     }
     return { ok: true };
@@ -667,8 +676,10 @@ async function sendAisensyWelcome({ urn, fullName, phone }, ed) {
 app.get("/api/whatsapp/status", requireAuth, (req, res) => {
   res.json({
     enabled: aisensyEnabled(),
-    AISENSY_API_KEY: !!process.env.AISENSY_API_KEY,
-    AISENSY_CAMPAIGN_NAME: process.env.AISENSY_CAMPAIGN_NAME || null,
+    AISENSY_API_KEY: !!aisensyKey(),
+    keyLength: aisensyKey().length,
+    keyHadWhitespaceOrQuotes: aisensyKey() !== String(process.env.AISENSY_API_KEY || ""),
+    AISENSY_CAMPAIGN_NAME: aisensyCampaign() || null,
     AISENSY_PARAMS: process.env.AISENSY_PARAMS || "name,event,dates,venue,urn (default)",
     attachBadge: String(process.env.AISENSY_ATTACH_BADGE || "true").toLowerCase() !== "false",
     BACKEND_PUBLIC_URL: process.env.BACKEND_PUBLIC_URL || "https://ieml-badgedesk.onrender.com (default)",
@@ -793,16 +804,23 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
   // Registration done -> trigger the same WhatsApp as the public form.
   // Sent 5 at a time (not one-by-one) so big uploads stay inside the
   // serverless time limit.
+  let whatsappAuthError = false;
   for (let i = 0; i < waJobs.length; i += 5) {
     const chunk = waJobs.slice(i, i + 5);
     const results = await Promise.all(chunk.map((j) => sendAisensyWelcome(j.payload, waEdition)));
     results.forEach((wa, idx) => {
       if (wa.ok) whatsappSent++;
       else {
+        if (wa.authError) whatsappAuthError = true;
         console.error("AiSensy send failed (row " + chunk[idx].row + "):", wa.error);
         whatsappFailed.push({ row: chunk[idx].row, phone: chunk[idx].phone, error: wa.error });
       }
     });
+    // Bad API key fails every row identically — stop instead of hammering AiSensy.
+    if (whatsappAuthError && whatsappSent === 0) {
+      for (const j of waJobs.slice(i + 5)) whatsappFailed.push({ row: j.row, phone: j.phone, error: "skipped (API key rejected)" });
+      break;
+    }
   }
 
   // Log the batch itself (even if 0 rows ended up inserted, e.g. every
@@ -830,6 +848,7 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
     whatsappEnabled,
     whatsappSent,
     whatsappFailedCount: whatsappFailed.length,
+    whatsappAuthError,
     whatsappFailed: whatsappFailed.slice(0, 50),
   });
 });
