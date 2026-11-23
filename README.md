@@ -86,3 +86,17 @@ cp .env.example .env   # values bharo
 npm run migrate         # ek baar
 npm start                # http://localhost:4000
 ```
+## Bulk Upload → WhatsApp + Mailchimp mail
+Bulk upload karne par har naye buyer ko WhatsApp (AiSensy) ke saath Mailchimp mail bhi trigger hota hai.
+Render → Environment me **ek** option set karo (registration wale Mailchimp account ka hi):
+
+**A) Mailchimp Transactional (Mandrill) — template seedha bhejta hai**
+`MANDRILL_API_KEY`, `MANDRILL_TEMPLATE_NAME`, `MAIL_FROM_EMAIL`, `MAIL_FROM_NAME`, (optional) `MAIL_SUBJECT`
+Template merge tags: `*|NAME|*`, `*|EVENT|*`, `*|DATES|*`, `*|VENUE|*`, `*|URN|*`, `*|BADGE_URL|*` ...
+
+**B) Mailchimp Audience — contact add hota hai, audience ki automation mail bhejti hai**
+`MAILCHIMP_API_KEY` (xxxx-us21 type), `MAILCHIMP_AUDIENCE_ID`, (optional) `MAILCHIMP_TAG`
+Merge fields: `FNAME`, `COMPANY`, `URN`, `BADGE_URL`
+
+Check: `GET /api/mail/status` (login ke baad). Test mail: `POST /api/mail/test` body `{"email":"you@x.com","urn":"<real URN>"}`.
+Env set nahi hai to bulk upload pehle jaisa chalega (sirf WhatsApp), mail skip hoga.

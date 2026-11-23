@@ -669,6 +669,150 @@ async function sendAisensyWelcome({ urn, fullName, phone }, ed) {
   }
 }
 
+// ---------------------------------------------------------------------
+// Mailchimp e-mail trigger — fired right after each bulk-uploaded row is
+// inserted, in addition to the AiSensy WhatsApp message above. Same
+// idea as the public registration flow: the buyer gets a welcome mail.
+// A mail failure NEVER fails a row/upload — only counted and reported.
+//
+// Two ways to send, picked automatically from the env that is set
+// (set ONE of them, using the SAME account the registration mail uses):
+//
+//  A) Mailchimp TRANSACTIONAL (Mandrill) — sends a template directly
+//     MANDRILL_API_KEY, MANDRILL_TEMPLATE_NAME     — required
+//     MAIL_FROM_EMAIL, MAIL_FROM_NAME              — required (verified sender)
+//     MAIL_SUBJECT                                 — optional (overrides template subject)
+//     Merge tags available in the template (*|NAME|* style):
+//       NAME, EVENT, EDITION, DATES, TIMING, VENUE, CO_LOCATED, URN, BADGE_LINK, BADGE_URL
+//
+//  B) Mailchimp MARKETING audience — adds/updates the buyer in an audience
+//     so the audience's automation / welcome journey fires (this is how
+//     most "mail on register" setups work)
+//     MAILCHIMP_API_KEY (ends with -us21 etc.), MAILCHIMP_AUDIENCE_ID — required
+//     MAILCHIMP_TAG   — optional tag added to every bulk-uploaded buyer
+//                       (use it as the automation trigger if you want)
+//     Audience merge fields filled: FNAME, COMPANY, URN, BADGE_URL
+//
+// BACKEND_PUBLIC_URL / BADGE_DOWNLOAD_PAGE_URL are shared with WhatsApp.
+// ---------------------------------------------------------------------
+function mandrillKey() { return cleanEnv(process.env.MANDRILL_API_KEY); }
+function mandrillTemplate() { return cleanEnv(process.env.MANDRILL_TEMPLATE_NAME); }
+function mcKey() { return cleanEnv(process.env.MAILCHIMP_API_KEY); }
+function mcAudience() { return cleanEnv(process.env.MAILCHIMP_AUDIENCE_ID); }
+function mailMode() {
+  if (mandrillKey() && mandrillTemplate() && cleanEnv(process.env.MAIL_FROM_EMAIL)) return "transactional";
+  if (mcKey() && mcAudience() && mcKey().includes("-")) return "audience";
+  return null;
+}
+function mailEnabled() { return !!mailMode(); }
+function badgePdfUrl(urn) {
+  const base = (process.env.BACKEND_PUBLIC_URL || "https://ieml-badgedesk.onrender.com").replace(/\/+$/, "");
+  return `${base}/api/mart-days/ebadge/${urn}.pdf`;
+}
+function isLikelyEmail(e) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || "").trim()); }
+
+async function sendMandrillWelcome({ urn, fullName, email }, ed) {
+  const v = whatsappParamValues(fullName, urn, ed);
+  const vars = {
+    NAME: v.name, EVENT: v.event, EDITION: v.edition, DATES: v.dates, TIMING: v.timing,
+    VENUE: v.venue, CO_LOCATED: v.co_located, URN: urn, BADGE_LINK: v.badge_link, BADGE_URL: badgePdfUrl(urn),
+  };
+  const message = {
+    from_email: cleanEnv(process.env.MAIL_FROM_EMAIL),
+    from_name: cleanEnv(process.env.MAIL_FROM_NAME) || ed.event_name,
+    to: [{ email: String(email).trim(), name: v.name, type: "to" }],
+    merge_language: "mailchimp",
+    global_merge_vars: Object.keys(vars).map((k) => ({ name: k, content: String(vars[k] || "") })),
+    tags: ["bulk-upload"],
+  };
+  if (cleanEnv(process.env.MAIL_SUBJECT)) message.subject = cleanEnv(process.env.MAIL_SUBJECT);
+  try {
+    const r = await fetch("https://mandrillapp.com/api/1.0/messages/send-template.json", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(25000),
+      body: JSON.stringify({ key: mandrillKey(), template_name: mandrillTemplate(), template_content: [], message }),
+    });
+    const t = await r.text().catch(() => "");
+    if (r.status === 401 || /Invalid_Key/i.test(t)) return { ok: false, authError: true, error: "Mandrill rejected the API key (MANDRILL_API_KEY)." };
+    if (!r.ok) return { ok: false, error: `Mandrill ${r.status}: ${t.slice(0, 200)}` };
+    let arr = [];
+    try { arr = JSON.parse(t); } catch (_) {}
+    const st = arr[0] && arr[0].status;
+    if (st === "sent" || st === "queued" || st === "scheduled") return { ok: true };
+    return { ok: false, error: `Mandrill status "${st || "unknown"}"${arr[0] && arr[0].reject_reason ? " (" + arr[0].reject_reason + ")" : ""}` };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+async function sendMailchimpAudienceAdd({ urn, fullName, email, companyName }, ed) {
+  const dc = mcKey().split("-").pop();
+  const addr = String(email).trim().toLowerCase();
+  const hash = crypto.createHash("md5").update(addr).digest("hex");
+  const body = {
+    email_address: addr,
+    status_if_new: "subscribed",
+    merge_fields: {
+      FNAME: (fullName || "").trim() || "Guest",
+      COMPANY: (companyName || "").trim(),
+      URN: urn,
+      BADGE_URL: badgePdfUrl(urn),
+    },
+  };
+  if (cleanEnv(process.env.MAILCHIMP_TAG)) body.tags = [cleanEnv(process.env.MAILCHIMP_TAG)];
+  try {
+    const r = await fetch(`https://${dc}.api.mailchimp.com/3.0/lists/${mcAudience()}/members/${hash}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Basic " + Buffer.from("anystring:" + mcKey()).toString("base64"),
+      },
+      signal: AbortSignal.timeout(25000),
+      body: JSON.stringify(body),
+    });
+    if (r.status === 401) return { ok: false, authError: true, error: "Mailchimp rejected the API key (MAILCHIMP_API_KEY)." };
+    if (!r.ok) {
+      const t = await r.text().catch(() => "");
+      return { ok: false, error: `Mailchimp ${r.status}: ${t.slice(0, 200)}` };
+    }
+    const j = await r.json().catch(() => ({}));
+    if (j.status && j.status !== "subscribed" && j.status !== "pending") {
+      return { ok: false, error: `contact status is "${j.status}" in Mailchimp (unsubscribed/cleaned contacts can't be mailed)` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+async function sendWelcomeMail(job, ed) {
+  if (!isLikelyEmail(job.email)) return { ok: false, error: "no usable email address" };
+  return mailMode() === "transactional" ? sendMandrillWelcome(job, ed) : sendMailchimpAudienceAdd(job, ed);
+}
+
+// Mail diagnostics (login required).
+//   GET  /api/mail/status -> which mode is active / which env vars are visible (no secrets)
+//   POST /api/mail/test   -> body {email, urn (a real URN), fullName?} sends ONE real mail
+app.get("/api/mail/status", requireAuth, (req, res) => {
+  res.json({
+    enabled: mailEnabled(),
+    mode: mailMode(),
+    MANDRILL_API_KEY: !!mandrillKey(),
+    MANDRILL_TEMPLATE_NAME: mandrillTemplate() || null,
+    MAIL_FROM_EMAIL: cleanEnv(process.env.MAIL_FROM_EMAIL) || null,
+    MAILCHIMP_API_KEY: !!mcKey(),
+    MAILCHIMP_AUDIENCE_ID: mcAudience() || null,
+    MAILCHIMP_TAG: cleanEnv(process.env.MAILCHIMP_TAG) || null,
+  });
+});
+app.post("/api/mail/test", requireAuth, async (req, res) => {
+  if (!mailEnabled()) return res.status(400).json({ error: "Mail env not set on the server (see Mailchimp section in server.js), then redeploy." });
+  const b = req.body || {};
+  const r = await sendWelcomeMail({ urn: b.urn || "TEST01", fullName: b.fullName || "Test", email: b.email, companyName: b.companyName || "" }, await loadEditionForWhatsApp());
+  res.json(r);
+});
+
 // WhatsApp diagnostics (login required).
 //   GET  /api/whatsapp/status  -> which env vars the server can see (no secrets)
 //   POST /api/whatsapp/test    -> body {phone, urn (a real URN), fullName?} sends ONE real
@@ -728,7 +872,11 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
   let whatsappSent = 0;
   const whatsappFailed = [];
   const waJobs = [];
-  const waEdition = whatsappEnabled ? await loadEditionForWhatsApp() : null;
+  const mailOn = mailEnabled();
+  let mailSent = 0;
+  const mailFailed = [];
+  const mailJobs = [];
+  const waEdition = (whatsappEnabled || mailOn) ? await loadEditionForWhatsApp() : null;
 
   for (let i = 0; i < rows.length; i++) {
     const raw = rows[i] || {};
@@ -792,12 +940,21 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
     }
     if (!rowInserted) {
       failed.push({ row: i + 2, error: lastErr ? lastErr.message : "Unknown error while inserting row." });
-    } else if (whatsappEnabled) {
-      waJobs.push({
-        row: i + 2,
-        phone: raw.phone || "",
-        payload: { urn: insertedUrn, fullName: String(raw.fullName || "").trim(), phone: raw.phone },
-      });
+    } else {
+      if (whatsappEnabled) {
+        waJobs.push({
+          row: i + 2,
+          phone: raw.phone || "",
+          payload: { urn: insertedUrn, fullName: String(raw.fullName || "").trim(), phone: raw.phone },
+        });
+      }
+      if (mailOn) {
+        mailJobs.push({
+          row: i + 2,
+          email: raw.email || "",
+          payload: { urn: insertedUrn, fullName: String(raw.fullName || "").trim(), email: raw.email, companyName: raw.companyName },
+        });
+      }
     }
   }
 
@@ -819,6 +976,25 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
     // Bad API key fails every row identically — stop instead of hammering AiSensy.
     if (whatsappAuthError && whatsappSent === 0) {
       for (const j of waJobs.slice(i + 5)) whatsappFailed.push({ row: j.row, phone: j.phone, error: "skipped (API key rejected)" });
+      break;
+    }
+  }
+
+  // Same for the Mailchimp mail — also 5 at a time.
+  let mailAuthError = false;
+  for (let i = 0; i < mailJobs.length; i += 5) {
+    const chunk = mailJobs.slice(i, i + 5);
+    const results = await Promise.all(chunk.map((j) => sendWelcomeMail(j.payload, waEdition)));
+    results.forEach((m, idx) => {
+      if (m.ok) mailSent++;
+      else {
+        if (m.authError) mailAuthError = true;
+        console.error("Mail send failed (row " + chunk[idx].row + "):", m.error);
+        mailFailed.push({ row: chunk[idx].row, email: chunk[idx].email, error: m.error });
+      }
+    });
+    if (mailAuthError && mailSent === 0) {
+      for (const j of mailJobs.slice(i + 5)) mailFailed.push({ row: j.row, email: j.email, error: "skipped (API key rejected)" });
       break;
     }
   }
@@ -850,6 +1026,12 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
     whatsappFailedCount: whatsappFailed.length,
     whatsappAuthError,
     whatsappFailed: whatsappFailed.slice(0, 50),
+    mailEnabled: mailOn,
+    mailMode: mailMode(),
+    mailSent,
+    mailFailedCount: mailFailed.length,
+    mailAuthError,
+    mailFailed: mailFailed.slice(0, 50),
   });
 });
 

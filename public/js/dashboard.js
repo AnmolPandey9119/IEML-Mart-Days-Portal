@@ -1070,6 +1070,13 @@ document.getElementById("bulkUploadModalSubmit").addEventListener("click", async
           <ul style="margin:6px 0 0 18px;font-size:12.5px;">
             ${data.whatsappFailed.map((f) => `<li>Row ${f.row} (${esc(f.phone)}): ${esc(f.error)}</li>`).join("")}
           </ul>` : ""}
+        ${data.mailEnabled
+          ? `<br><b style="color:var(--success);">${data.mailSent} ${data.mailMode === "audience" ? "buyer" + (data.mailSent === 1 ? "" : "s") + " added to Mailchimp audience (welcome mail triggers from there)" : "e-mail" + (data.mailSent === 1 ? "" : "s") + " sent"}.</b>`
+          : `<br><span style="color:var(--warning, #b8860b);">Mailchimp not configured — no e-mails sent.</span>`}
+        ${data.mailFailedCount ? `<br><span style="color:var(--error);">${data.mailFailedCount} e-mail${data.mailFailedCount === 1 ? "" : "s"} failed:</span>
+          <ul style="margin:6px 0 0 18px;font-size:12.5px;">
+            ${data.mailFailed.map((m) => `<li>Row ${m.row} (${esc(m.email)}): ${esc(m.error)}</li>`).join("")}
+          </ul>` : ""}
         ${data.failedCount ? `<br><span style="color:var(--error);">${data.failedCount} row${data.failedCount === 1 ? "" : "s"} failed:</span>
           <ul style="margin:6px 0 0 18px;font-size:12.5px;">
             ${data.failed.map((f) => `<li>Row ${f.row}: ${esc(f.error)}</li>`).join("")}
