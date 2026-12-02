@@ -76,6 +76,11 @@ Agar step 2 sirf local pe kiya tha, to production Neon DB pe bhi ek baar chalana
 - **Mart Owners** tab me "+ Add Mart Owner" se manually entries daal sakte ho jab list mile.
 - **Analytics** tab automatically buyers table se numbers nikalta hai, kuch bhi manually update nahi karna padta.
 
+## 32nd Edition — 14–15 Dec 2026 (Co-located with Global Bhakti Fest)
+- Portal theme poster ke hisaab se **plum + gold + cream** kar di gayi hai (sirf `public/css/style.css` + chart colours).
+- Fallback branding ab 32nd Edition / 14–15 Dec 2026 / Global Bhakti Fest hai. Live values `mart_days_edition` se aati hain — **martdays-admin me edition number 32, dates 14–15 Dec 2026 aur co-located "Global Bhakti Fest" set kar dena**, tab sidebar/login/WhatsApp/mail sab update ho jayenge.
+- **Danger Zone → Clear Data** (naya): Mart Owner form data, buyers, check-ins reset, print history, bulk-upload log — alag-alag clear kar sakte ho, ya **"Start a new edition"** se sab ek saath (ek transaction me: ya poora ya kuch nahi). Har action pe exact phrase type karna padta hai + final popup + server-side phrase re-check, aur har card pe **backup CSV download** button hai. Pehle backup lo, phir clear karo.
+
 ## Agle Mart Sourcing Days
 Edition / dates / venue ab **database se live** aate hain — `mart_days_edition` table (same Neon DB), jise `martdays-admin` page me har mahine badalte ho. Is portal me kuch badalna ya redeploy nahi karna padta (change ~30 sec me dikhta hai). Table na mile to `EVENT_EDITION` / `EVENT_DATE_RANGE` wali values fallback ki tarah dikhti hain.
 

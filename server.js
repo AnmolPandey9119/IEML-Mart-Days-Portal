@@ -21,9 +21,10 @@ app.set("trust proxy", 1); // Render sits behind a proxy — needed so req.ip is
 // ---------------------------------------------------------------------
 const BRANDING = {
   eventName: process.env.EVENT_NAME || "IEML Mart Sourcing Days",
-  edition: process.env.EVENT_EDITION || "30th Edition · Mega Mart",
+  edition: process.env.EVENT_EDITION || "32nd Edition",
   tagline: process.env.EVENT_TAGLINE || "Source Better. Discover More.",
-  dateRange: process.env.EVENT_DATE_RANGE || "22–23 Oct 2026",
+  dateRange: process.env.EVENT_DATE_RANGE || "14–15 Dec 2026",
+  coLocatedWith: process.env.EVENT_CO_LOCATED || "Global Bhakti Fest",
   venue: process.env.EVENT_VENUE || "India Expo Centre & Mart, Greater Noida, UP",
   registrationUrl: process.env.REGISTRATION_URL || "https://ieml-martdays-registration.vercel.app/",
   ownerRegistrationUrl: process.env.OWNER_REGISTRATION_URL || "https://ieml-mart-owner.vercel.app/",
@@ -165,7 +166,7 @@ async function getLiveEdition() {
   if (Date.now() - liveEdition.at < 30_000) return liveEdition.data;
   try {
     const { rows } = await pool.query(
-      "SELECT edition_number, event_name, badge_tag, venue, to_char(start_date,'YYYY-MM-DD') AS s, to_char(end_date,'YYYY-MM-DD') AS e FROM mart_days_edition WHERE id = 1"
+      "SELECT edition_number, event_name, badge_tag, venue, co_located_with, to_char(start_date,'YYYY-MM-DD') AS s, to_char(end_date,'YYYY-MM-DD') AS e FROM mart_days_edition WHERE id = 1"
     );
     if (rows[0]) {
       const r = rows[0];
@@ -176,6 +177,7 @@ async function getLiveEdition() {
           edition: `${ordinal(r.edition_number)} Edition${r.badge_tag ? " · " + r.badge_tag : ""}`,
           dateRange: formatDatesShort(r.s, r.e),
           venue: r.venue,
+          ...(r.co_located_with ? { coLocatedWith: r.co_located_with } : {}),
         },
       };
       return liveEdition.data;
@@ -608,9 +610,9 @@ function formatEditionDates(s, e) {
 // Read once per upload (not per row). Falls back to the same defaults the
 // badgedesk backend uses if the table can't be read.
 async function loadEditionForWhatsApp() {
-  const fb = { edition_number: 30, event_name: "IEML Mart Sourcing Days", timing: "11 AM–5 PM",
+  const fb = { edition_number: 32, event_name: "IEML Mart Sourcing Days", timing: "11 AM–5 PM",
     venue: "India Expo Centre & Mart, Greater Noida, Uttar Pradesh",
-    co_located_with: "Renewable Energy India 2026 / Battery India Expo 2026", s: "2026-10-22", e: "2026-10-23" };
+    co_located_with: "Global Bhakti Fest", s: "2026-12-14", e: "2026-12-15" };
   try {
     const r = await pool.query(
       "SELECT edition_number, event_name, timing, venue, co_located_with, to_char(start_date,'YYYY-MM-DD') AS s, to_char(end_date,'YYYY-MM-DD') AS e FROM mart_days_edition WHERE id = 1");
@@ -1615,6 +1617,104 @@ app.delete("/api/buyers/danger-zone/delete-all", requireAuth, async (req, res) =
   } catch (err) {
     console.error("DANGER ZONE delete-all failed:", err.message);
     res.status(500).json({ error: "Could not delete all data.", detail: err.message });
+  }
+});
+
+// ---------------------------------------------------------------------
+// CLEAR DATA (new-edition reset) — one place to wipe each dataset
+// separately, or everything at once when a new edition starts.
+//
+//   owners        Mart Owner consent-form responses (mart_owners)
+//   buyers        every buyer registration (+ their print history, via
+//                 ON DELETE CASCADE)
+//   printHistory  the badge print audit log only
+//   checkins      un-ticks every "attended" box (rows are kept)
+//   bulkLog       the Bulk Upload batch log only (rows are kept)
+//   all           everything above, in ONE transaction — all or nothing
+//
+// Same safety model as the buyers Danger Zone: the frontend makes the
+// admin type a phrase + confirm in a popup, and THIS endpoint re-checks
+// the exact phrase, so a stray click or replayed request can't wipe data.
+// There is no undo — the UI offers a backup export first.
+// ---------------------------------------------------------------------
+const CLEAR_TARGETS = {
+  owners: {
+    phrase: "CLEAR MART OWNERS",
+    run: async (db) => (await db.query("DELETE FROM mart_owners")).rowCount,
+  },
+  buyers: {
+    phrase: "DELETE ALL BUYERS",
+    run: async (db) => (await db.query(`DELETE FROM ${buyers_TABLE}`)).rowCount,
+  },
+  printHistory: {
+    phrase: "CLEAR PRINT HISTORY",
+    run: async (db) => (await db.query("DELETE FROM badge_print_log")).rowCount,
+  },
+  checkins: {
+    phrase: "RESET CHECK-INS",
+    run: async (db) =>
+      (await db.query(
+        `UPDATE ${buyers_TABLE} SET ${COL.attended} = FALSE, ${COL.attendedAt} = NULL WHERE ${COL.attended} = TRUE`
+      )).rowCount,
+  },
+  bulkLog: {
+    phrase: "CLEAR UPLOAD LOG",
+    run: async (db) => (await db.query("DELETE FROM bulk_upload_batches")).rowCount,
+  },
+  all: {
+    phrase: "START NEW EDITION",
+    // Order matters only for readability: deleting buyers cascades to the
+    // print log, but it is cleared explicitly too so the count is honest.
+    run: async (db) => {
+      const out = {};
+      out.owners = (await db.query("DELETE FROM mart_owners")).rowCount;
+      out.printHistory = (await db.query("DELETE FROM badge_print_log")).rowCount;
+      out.buyers = (await db.query(`DELETE FROM ${buyers_TABLE}`)).rowCount;
+      out.bulkLog = (await db.query("DELETE FROM bulk_upload_batches")).rowCount;
+      return out;
+    },
+  },
+};
+
+app.get("/api/danger-zone/counts", requireAuth, async (req, res) => {
+  const q = {
+    owners: "SELECT COUNT(*)::int AS n FROM mart_owners",
+    buyers: `SELECT COUNT(*)::int AS n FROM ${buyers_TABLE}`,
+    printHistory: "SELECT COUNT(*)::int AS n FROM badge_print_log",
+    checkins: `SELECT COUNT(*)::int AS n FROM ${buyers_TABLE} WHERE ${COL.attended} = TRUE`,
+    bulkLog: "SELECT COUNT(*)::int AS n FROM bulk_upload_batches",
+  };
+  const keys = Object.keys(q);
+  const results = await Promise.allSettled(keys.map((k) => pool.query(q[k])));
+  const counts = {};
+  results.forEach((r, i) => {
+    counts[keys[i]] = r.status === "fulfilled" ? r.value.rows[0].n : 0;
+    if (r.status === "rejected") console.error(`danger-zone count "${keys[i]}" failed:`, r.reason && r.reason.message);
+  });
+  res.json({ counts, phrases: Object.fromEntries(Object.entries(CLEAR_TARGETS).map(([k, v]) => [k, v.phrase])) });
+});
+
+app.post("/api/danger-zone/clear", requireAuth, async (req, res) => {
+  const { target, confirmationPhrase } = req.body || {};
+  const t = Object.prototype.hasOwnProperty.call(CLEAR_TARGETS, target) ? CLEAR_TARGETS[target] : null;
+  if (!t) return res.status(400).json({ error: "Unknown clear target." });
+  if (confirmationPhrase !== t.phrase) {
+    return res.status(400).json({ error: `Confirmation phrase did not match. You must send exactly: "${t.phrase}"` });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await t.run(client);
+    await client.query("COMMIT");
+    console.warn(`[danger-zone] ${req.admin && req.admin.username} cleared "${target}":`, JSON.stringify(result));
+    const deleted = typeof result === "number" ? { [target]: result } : result;
+    res.json({ success: true, target, deleted, deletedCount: Object.values(deleted).reduce((a, b) => a + b, 0) });
+  } catch (err) {
+    try { await client.query("ROLLBACK"); } catch { /* ignore */ }
+    console.error(`danger-zone clear "${target}" failed:`, err.message);
+    res.status(500).json({ error: "Could not clear data. Nothing was changed.", detail: err.message });
+  } finally {
+    client.release();
   }
 });
 

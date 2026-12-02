@@ -88,6 +88,11 @@ async function init() {
   document.getElementById("brandTag").textContent = branding.tagline;
   document.getElementById("eventCardDates").textContent = branding.dateRange;
   document.getElementById("eventCardVenue").textContent = branding.venue;
+  const coEl = document.getElementById("eventCardCoLocated");
+  if (coEl) {
+    coEl.textContent = branding.coLocatedWith ? `Co-located with ${branding.coLocatedWith}` : "";
+    coEl.style.display = branding.coLocatedWith ? "" : "none";
+  }
 
   navList.addEventListener("click", (e) => {
     const btn = e.target.closest(".nav-item");
@@ -1472,8 +1477,8 @@ document.getElementById("ownerModalSave").addEventListener("click", async () => 
 // ---------------------------------------------------------------------
 // Analytics
 // ---------------------------------------------------------------------
-const STATUS_COLORS = { Registered: "#c98a1b", Approved: "#1f7a4d", Rejected: "#b3261e" };
-const CHART_PALETTE = ["#a2401e", "#e4a82e", "#1f4d33", "#8a5a2b", "#c98a1b", "#6b7a1f", "#2f7f73", "#b3261e", "#c4592f", "#85705f"];
+const STATUS_COLORS = { Registered: "#c9962a", Approved: "#1f7a4d", Rejected: "#b3261e" };
+const CHART_PALETTE = ["#7b1f66", "#e4a82e", "#4a073a", "#c9962a", "#b0457f", "#a8742e", "#2f7f73", "#b3261e", "#8a2a72", "#7d6477"];
 const chartInstances = {};
 
 function destroyChart(key) {
@@ -1503,12 +1508,12 @@ function makeHBar(canvasId, labels, values, key, color) {
   if (!ctx || typeof Chart === "undefined") return;
   chartInstances[key] = new Chart(ctx, {
     type: "bar",
-    data: { labels, datasets: [{ data: values, backgroundColor: color || "#a2401e", borderRadius: 5, maxBarThickness: 22 }] },
+    data: { labels, datasets: [{ data: values, backgroundColor: color || "#7b1f66", borderRadius: 5, maxBarThickness: 22 }] },
     options: {
       indexAxis: "y", responsive: true, maintainAspectRatio: false,
       plugins: { legend: { display: false } },
       scales: {
-        x: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: "#f1e3cc" } },
+        x: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: "#efe0ea" } },
         y: { grid: { display: false } },
       },
     },
@@ -1525,11 +1530,11 @@ function makeLine(canvasId, labels, dailyValues, cumulativeValues, key) {
       labels,
       datasets: [
         {
-          label: "Daily registrations", data: dailyValues, borderColor: "#a2401e",
+          label: "Daily registrations", data: dailyValues, borderColor: "#7b1f66",
           backgroundColor: "rgba(162,64,30,0.12)", fill: true, tension: 0.3, pointRadius: 2, yAxisID: "y",
         },
         {
-          label: "Cumulative total", data: cumulativeValues, borderColor: "#1f4d33",
+          label: "Cumulative total", data: cumulativeValues, borderColor: "#5e1450",
           backgroundColor: "transparent", borderDash: [5, 4], fill: false, tension: 0.25, pointRadius: 0, yAxisID: "y1",
         },
       ],
@@ -1540,7 +1545,7 @@ function makeLine(canvasId, labels, dailyValues, cumulativeValues, key) {
       plugins: { legend: { position: "bottom", labels: { boxWidth: 12, padding: 14, font: { size: 12 } } } },
       scales: {
         x: { grid: { display: false }, ticks: { maxRotation: 45, minRotation: 0, autoSkip: true, maxTicksLimit: 10 } },
-        y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: "#f1e3cc" }, title: { display: true, text: "Per day" } },
+        y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: "#efe0ea" }, title: { display: true, text: "Per day" } },
         y1: { beginAtZero: true, position: "right", grid: { display: false }, ticks: { precision: 0 }, title: { display: true, text: "Cumulative" } },
       },
     },
@@ -1566,8 +1571,8 @@ async function renderBuyerAnalytics(body) {
           <svg class="hero-ring-svg" viewBox="0 0 120 120">
             <defs>
               <linearGradient id="ringGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#2f8a5a"/>
-                <stop offset="100%" stop-color="#143723"/>
+                <stop offset="0%" stop-color="#8a2a72"/>
+                <stop offset="100%" stop-color="#4a073a"/>
               </linearGradient>
             </defs>
             <circle class="ring-track" cx="60" cy="60" r="52"></circle>
@@ -1646,7 +1651,7 @@ async function renderBuyerAnalytics(body) {
     `;
 
     if (data.total) {
-      makeDoughnut("chkCheckin", ["Checked In", "Yet to Arrive"], [data.attended, data.notAttended], ["#1f7a4d", "#f1e3cc"], "checkin");
+      makeDoughnut("chkCheckin", ["Checked In", "Yet to Arrive"], [data.attended, data.notAttended], ["#1f7a4d", "#efe0ea"], "checkin");
     }
     if (byStatus.length) {
       makeDoughnut("chkStatus", byStatus.map((r) => r.label),
@@ -1657,16 +1662,16 @@ async function renderBuyerAnalytics(body) {
       makeLine("chkTrend", data.trend.map((r) => r.label), data.trend.map((r) => r.count), cumulative, "trend");
     }
     if (data.byBuyerType.length) {
-      makeHBar("chkBuyerType", data.byBuyerType.map((r) => r.label), data.byBuyerType.map((r) => r.count), "buyerType", "#a2401e");
+      makeHBar("chkBuyerType", data.byBuyerType.map((r) => r.label), data.byBuyerType.map((r) => r.count), "buyerType", "#7b1f66");
     }
     if (data.byCountry.length) {
-      makeHBar("chkCountry", data.byCountry.map((r) => r.label), data.byCountry.map((r) => r.count), "country", "#1f4d33");
+      makeHBar("chkCountry", data.byCountry.map((r) => r.label), data.byCountry.map((r) => r.count), "country", "#5e1450");
     }
     if (data.byState && data.byState.length) {
-      makeHBar("chkState", data.byState.map((r) => r.label), data.byState.map((r) => r.count), "state", "#c98a1b");
+      makeHBar("chkState", data.byState.map((r) => r.label), data.byState.map((r) => r.count), "state", "#c9962a");
     }
     if (data.byKnownThrough && data.byKnownThrough.length) {
-      makeHBar("chkKnownThrough", data.byKnownThrough.map((r) => r.label), data.byKnownThrough.map((r) => r.count), "knownThrough", "#8a5a2b");
+      makeHBar("chkKnownThrough", data.byKnownThrough.map((r) => r.label), data.byKnownThrough.map((r) => r.count), "knownThrough", "#a8742e");
     }
   } catch (err) {
     body.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
@@ -1704,8 +1709,8 @@ async function renderOwnerAnalytics(body) {
     const openPct = answered ? Math.round((d.openYes / answered) * 100) : 0;
     let running = 0;
     const cumulative = (d.trend || []).map((r) => (running += r.count));
-    const OPEN_COLORS = { Yes: "#1f7a4d", No: "#b3261e", "Not answered": "#d9c9ae" };
-    const DOM_COLORS = { Yes: "#1f7a4d", Maybe: "#c98a1b", No: "#b3261e", "Not answered": "#d9c9ae" };
+    const OPEN_COLORS = { Yes: "#1f7a4d", No: "#b3261e", "Not answered": "#dccbd6" };
+    const DOM_COLORS = { Yes: "#1f7a4d", Maybe: "#c9962a", No: "#b3261e", "Not answered": "#dccbd6" };
     const empty = `<div class="empty-state">No data yet.</div>`;
 
     body.innerHTML = `
@@ -1714,7 +1719,7 @@ async function renderOwnerAnalytics(body) {
           <svg class="hero-ring-svg" viewBox="0 0 120 120">
             <defs>
               <linearGradient id="ringGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#2f8a5a"/><stop offset="100%" stop-color="#143723"/>
+                <stop offset="0%" stop-color="#8a2a72"/><stop offset="100%" stop-color="#4a073a"/>
               </linearGradient>
             </defs>
             <circle class="ring-track" cx="60" cy="60" r="52"></circle>
@@ -1777,7 +1782,7 @@ async function renderOwnerAnalytics(body) {
       makeLine("chkOwnerTrend", d.trend.map((r) => r.label), d.trend.map((r) => r.count), cumulative, "ownerTrend");
     }
     if (d.byCategory.length > 1) {
-      makeHBar("chkOwnerCategory", d.byCategory.map((r) => r.label), d.byCategory.map((r) => r.count), "ownerCategory", "#8a5a2b");
+      makeHBar("chkOwnerCategory", d.byCategory.map((r) => r.label), d.byCategory.map((r) => r.count), "ownerCategory", "#a8742e");
     }
   } catch (err) {
     body.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
@@ -1899,71 +1904,119 @@ async function renderPrintHistory() {
 }
 
 // ---------------------------------------------------------------------
-// Danger Zone — permanently deletes every buyer registration. Guarded by
-// TWO separate confirmations before the request even goes out:
-//   1. Type the exact phrase into the text box (button stays disabled
-//      until it matches character-for-character).
-//   2. A second popup names exactly how many rows will be destroyed and
+// Danger Zone / Clear Data — wipe each dataset on its own, or reset
+// everything at once for a new edition. Every action is guarded twice
+// before the request even goes out:
+//   1. Type that card's exact phrase (button stays disabled until it
+//      matches character-for-character).
+//   2. A second popup names exactly how many rows are affected and
 //      requires one more explicit click.
 // The server independently re-checks the same phrase — see server.js.
+// A "Download backup" button sits on each card so nothing is lost by
+// accident.
 // ---------------------------------------------------------------------
-const DANGER_PHRASE = "DELETE ALL DATA";
+const CLEAR_CARDS = [
+  { key: "owners", title: "Clear Mart Owner form data", unit: "mart owner response",
+    desc: "Deletes every Mart Owner consent-form response — contact details, mart no., open-mart and domestic-buyer consents, notes. Buyers are not affected.",
+    backup: { href: "/api/mart-owners/export", label: "Download backup (CSV)" } },
+  { key: "buyers", title: "Delete all buyer registrations", unit: "buyer registration",
+    desc: "Deletes every row in the Buyers table together with its print history. Mart Owners are not affected.",
+    backup: { href: "/api/buyers/export", label: "Download backup (CSV)" } },
+  { key: "checkins", title: "Reset all check-ins", unit: "checked-in buyer", verb: "reset",
+    desc: "Un-ticks the attended box for every buyer. Registrations are kept — only the check-in status and time are cleared." },
+  { key: "printHistory", title: "Clear badge print history", unit: "print log entry",
+    desc: "Wipes the print audit log only. Buyers and their print counts are untouched." },
+  { key: "bulkLog", title: "Clear bulk-upload log", unit: "upload batch",
+    desc: "Removes the bulk-upload batch list (and with it the ability to revert those batches). Imported buyers are kept." },
+];
 
 async function renderDangerZone() {
   pageTitle.textContent = "Danger Zone";
   headerActions.innerHTML = "";
   viewArea.innerHTML = `<div class="loading-state">Loading…</div>`;
 
-  let totalBuyers = 0;
+  let counts = {}, phrases = {};
   try {
-    const buyersRes = await fetch("/api/buyers?pageSize=1").then((r) => r.json());
-    totalBuyers = buyersRes.total ?? 0;
-  } catch {
-    // fall through with totalBuyers = 0 — the count is informational only
+    const r = await fetch("/api/danger-zone/counts");
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Could not load counts.");
+    counts = d.counts || {}; phrases = d.phrases || {};
+  } catch (err) {
+    viewArea.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    return;
   }
+  const plural = (n, unit) => {
+    if (n === 1) return `1 ${unit}`;
+    const many = unit.endsWith("y") ? unit.slice(0, -1) + "ies" : unit.endsWith("ch") ? unit + "es" : unit + "s";
+    return `${n} ${many}`;
+  };
+
+  const cardHtml = (c) => `
+    <div class="danger-panel" data-clear="${c.key}" style="margin-bottom:16px;">
+      <h3>${ic('alertTriangle')} ${esc(c.title)}</h3>
+      <p>${esc(c.desc)} Currently <strong>${plural(counts[c.key] ?? 0, c.unit)}</strong>.
+        <strong>There is no undo.</strong></p>
+      ${c.backup ? `<p><a class="btn" href="${c.backup.href}" download>${esc(c.backup.label)}</a></p>` : ""}
+      <p>Type <code>${esc(phrases[c.key])}</code> exactly to unlock:</p>
+      <div class="danger-confirm-row">
+        <input type="text" class="clear-phrase" placeholder="${esc(phrases[c.key])}" autocomplete="off" />
+        <button class="btn danger clear-btn" disabled>${ic('trash')} ${c.verb === "reset" ? "Reset" : "Delete"}</button>
+      </div>
+      <div class="modal-error clear-error" style="margin-top:10px;"></div>
+    </div>`;
 
   viewArea.innerHTML = `
-    <div class="danger-panel">
-      <h3>${ic('alertTriangle')} Delete ALL buyer registrations</h3>
+    <div class="danger-panel danger-panel-hero" data-clear="all" style="margin-bottom:22px;">
+      <h3>${ic('alertTriangle')} Start a new edition — clear everything</h3>
       <p>
-        This permanently deletes every row in the Buyers table — currently
-        <strong>${totalBuyers}</strong> registration${totalBuyers === 1 ? "" : "s"} —
-        along with their print history. Mart Owners are not affected.
-        <strong>There is no undo.</strong>
+        One-shot reset for the next edition: permanently deletes
+        <strong>${plural(counts.owners ?? 0, "mart owner response")}</strong>,
+        <strong>${plural(counts.buyers ?? 0, "buyer registration")}</strong>,
+        <strong>${plural(counts.printHistory ?? 0, "print log entry")}</strong> and the bulk-upload log —
+        all together, or not at all if anything fails. <strong>There is no undo.</strong>
       </p>
-      <p>Type <code>${esc(DANGER_PHRASE)}</code> exactly to unlock the delete button:</p>
+      <p>
+        <a class="btn" href="/api/mart-owners/export" download>Backup Mart Owners (CSV)</a>
+        <a class="btn" href="/api/buyers/export" download>Backup Buyers (CSV)</a>
+      </p>
+      <p>Type <code>${esc(phrases.all)}</code> exactly to unlock:</p>
       <div class="danger-confirm-row">
-        <input type="text" id="dangerPhraseInput" placeholder="${esc(DANGER_PHRASE)}" autocomplete="off" />
-        <button class="btn danger" id="dangerDeleteBtn" disabled>Delete All Data</button>
+        <input type="text" class="clear-phrase" placeholder="${esc(phrases.all)}" autocomplete="off" />
+        <button class="btn danger clear-btn" disabled>${ic('trash')} Clear Everything</button>
       </div>
-      <div class="modal-error" id="dangerZoneError" style="margin-top:10px;"></div>
+      <div class="modal-error clear-error" style="margin-top:10px;"></div>
     </div>
+    <h3 class="danger-subhead">Or clear one dataset at a time</h3>
+    ${CLEAR_CARDS.map(cardHtml).join("")}
   `;
 
-  const input = document.getElementById("dangerPhraseInput");
-  const deleteBtn = document.getElementById("dangerDeleteBtn");
-  const errorEl = document.getElementById("dangerZoneError");
-
-  input.addEventListener("input", () => {
-    deleteBtn.disabled = input.value !== DANGER_PHRASE;
-  });
-
-  deleteBtn.addEventListener("click", () => {
-    errorEl.textContent = "";
-    openDangerConfirmModal(
-      `You are about to permanently delete all ${totalBuyers} buyer registration${totalBuyers === 1 ? "" : "s"} and their print history. This action cannot be reversed.`,
-      async () => {
-        const res = await fetch("/api/buyers/danger-zone/delete-all", {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ confirmationPhrase: DANGER_PHRASE }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Could not delete all data.");
-        return data;
-      },
-      () => { renderDangerZone(); }
-    );
+  viewArea.querySelectorAll("[data-clear]").forEach((card) => {
+    const key = card.dataset.clear;
+    const input = card.querySelector(".clear-phrase");
+    const btn = card.querySelector(".clear-btn");
+    const errorEl = card.querySelector(".clear-error");
+    input.addEventListener("input", () => { btn.disabled = input.value !== phrases[key]; });
+    btn.addEventListener("click", () => {
+      errorEl.textContent = "";
+      const meta = CLEAR_CARDS.find((c) => c.key === key);
+      const message = key === "all"
+        ? `You are about to permanently delete ${plural(counts.owners ?? 0, "mart owner response")}, ${plural(counts.buyers ?? 0, "buyer registration")}, ${plural(counts.printHistory ?? 0, "print log entry")} and the bulk-upload log. This cannot be reversed.`
+        : `You are about to ${meta.verb === "reset" ? "reset" : "permanently delete"} ${plural(counts[key] ?? 0, meta.unit)}. This cannot be reversed.`;
+      openDangerConfirmModal(
+        message,
+        async () => {
+          const res = await fetch("/api/danger-zone/clear", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target: key, confirmationPhrase: phrases[key] }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Could not clear data.");
+          return data;
+        },
+        () => { renderDangerZone(); }
+      );
+    });
   });
 }
 
@@ -1992,7 +2045,7 @@ function openDangerConfirmModal(message, onConfirm, onDone) {
     try {
       const result = await onConfirm();
       cleanup();
-      alert(`Done. ${result.deletedCount ?? ""} row(s) deleted.`.trim());
+      alert(`Done. ${result.deletedCount ?? ""} row(s) affected.`.trim());
       if (onDone) onDone();
     } catch (err) {
       errorEl.textContent = err.message;
