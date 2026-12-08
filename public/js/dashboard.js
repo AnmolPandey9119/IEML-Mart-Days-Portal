@@ -288,12 +288,10 @@ function renderbuyers() {
   headerActions.innerHTML = `
     <button class="btn" id="bulkUploadBtn">${ic('upload')} Bulk Upload</button>
     <button class="btn" id="bulkHistoryBtn">${ic('clock')} Bulk Upload History</button>
-    <button class="btn" id="mailSettingsBtn">Mail Settings</button>
     <button class="btn" id="exportBtn">${ic('download')} Export CSV</button>
   `;
   document.getElementById("bulkUploadBtn").addEventListener("click", openBulkUploadModal);
   document.getElementById("bulkHistoryBtn").addEventListener("click", openBulkHistoryModal);
-  document.getElementById("mailSettingsBtn").addEventListener("click", openMailSettingsModal);
   document.getElementById("exportBtn").addEventListener("click", () => {
     window.location.href = "/api/buyers/export?" + visitorFilterParams().toString();
   });
@@ -1079,7 +1077,7 @@ document.getElementById("bulkUploadModalSubmit").addEventListener("click", async
           </ul>` : ""}
         ${data.mailEnabled
           ? `<br><b style="color:var(--success);">${data.mailSent} ${data.mailMode === "audience" ? "buyer" + (data.mailSent === 1 ? "" : "s") + " added to Mailchimp audience (welcome mail triggers from there)" : "e-mail" + (data.mailSent === 1 ? "" : "s") + " sent"}.</b>`
-          : `<br><span style="color:var(--warning, #b8860b);">Mail is not set up — no e-mails sent. Click <b>Mail Settings</b> (top right of Buyers) and save the sender e-mail + API key once.</span>`}
+          : `<br><span style="color:var(--warning, #b8860b);">Mail not configured (set MANDRILL_API_KEY and MAIL_FROM_EMAIL on the server) — no e-mails sent.</span>`}
         ${data.mailFailedCount ? `<br><span style="color:var(--error);">${data.mailFailedCount} e-mail${data.mailFailedCount === 1 ? "" : "s"} failed:</span>
           <ul style="margin:6px 0 0 18px;font-size:12.5px;">
             ${data.mailFailed.map((m) => `<li>Row ${m.row} (${esc(m.email)}): ${esc(m.error)}</li>`).join("")}
@@ -2065,84 +2063,3 @@ function openDangerConfirmModal(message, onConfirm, onDone) {
 // ---------------------------------------------------------------------
 
 init();
-
-// ---------------------------------------------------------------------
-// Mail Settings — saved once in the database, used for every bulk upload
-// of every edition (no Render env changes / redeploys needed).
-// ---------------------------------------------------------------------
-const MAIL_FIELDS = [
-  ["MAIL_FROM_EMAIL", "Sender e-mail (verified)", "both", "text"],
-  ["MAIL_FROM_NAME", "Sender name", "both", "text"],
-  ["MAILCHIMP_API_KEY", "Mailchimp API key (xxxx-us21)", "audience", "password"],
-  ["MAILCHIMP_AUDIENCE_ID", "Mailchimp Audience ID", "audience", "text"],
-  ["MAILCHIMP_TAG", "Audience tag (optional)", "audience", "text"],
-  ["MANDRILL_API_KEY", "Mandrill (Transactional) API key", "transactional", "password"],
-  ["MANDRILL_TEMPLATE_NAME", "Mandrill template name", "transactional", "text"],
-  ["MAIL_SUBJECT", "Subject (optional)", "transactional", "text"],
-];
-async function openMailSettingsModal() {
-  let backdrop = document.getElementById("mailSettingsBackdrop");
-  if (!backdrop) {
-    backdrop = document.createElement("div");
-    backdrop.className = "modal-backdrop";
-    backdrop.id = "mailSettingsBackdrop";
-    backdrop.innerHTML = `<div class="modal-card modal-card-wide">
-      <h2>Mail Settings</h2>
-      <p style="font-size:13px;color:#45243d;margin:0 0 10px;">Saved permanently — used for every bulk upload, every edition. Fill <b>either</b> the Mailchimp Audience block <b>or</b> the Mandrill block. Saved keys show as ••••1234; leave as is to keep them.</p>
-      <div id="mailSettingsBody"></div>
-      <div class="modal-error" id="mailSettingsError"></div>
-      <div class="modal-actions">
-        <button class="btn" id="mailSettingsCancel">Close</button>
-        <button class="btn" id="mailSettingsTest">Send test mail</button>
-        <button class="btn primary" id="mailSettingsSave">Save</button>
-      </div></div>`;
-    document.body.appendChild(backdrop);
-    document.getElementById("mailSettingsCancel").addEventListener("click", () => backdrop.classList.remove("show"));
-    document.getElementById("mailSettingsSave").addEventListener("click", saveMailSettings);
-    document.getElementById("mailSettingsTest").addEventListener("click", testMailSettings);
-  }
-  const body = document.getElementById("mailSettingsBody");
-  const err = document.getElementById("mailSettingsError");
-  err.textContent = "";
-  body.innerHTML = "Loading…";
-  backdrop.classList.add("show");
-  try {
-    const res = await fetch("/api/mail/settings");
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Could not load settings.");
-    body.innerHTML = `<p style="font-size:13px;margin:0 0 8px;">Status: ${data.enabled
-      ? `<b style="color:var(--success);">Active (${data.mode === "audience" ? "Mailchimp Audience" : "Mandrill Transactional"})</b>`
-      : `<b style="color:var(--error);">Not set up yet</b>`}</p>` +
-      MAIL_FIELDS.map(([k, label]) => `
-        <div class="field"><label>${esc(label)}</label>
-        <input data-mail-key="${k}" type="text" autocomplete="off" value="${esc(data.values[k] || "")}" /></div>`).join("");
-  } catch (e) { body.innerHTML = ""; err.textContent = e.message; }
-}
-function collectMailValues() {
-  const values = {};
-  document.querySelectorAll("#mailSettingsBody [data-mail-key]").forEach((i) => { values[i.dataset.mailKey] = i.value.trim(); });
-  return values;
-}
-async function saveMailSettings() {
-  const err = document.getElementById("mailSettingsError");
-  err.textContent = "";
-  try {
-    const res = await fetch("/api/mail/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: collectMailValues() }) });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Could not save.");
-    await openMailSettingsModal();
-    if (!data.enabled) document.getElementById("mailSettingsError").textContent = "Saved, but still incomplete: need sender e-mail + (Mailchimp API key & Audience ID) or (Mandrill key & template).";
-  } catch (e) { err.textContent = e.message; }
-}
-async function testMailSettings() {
-  const err = document.getElementById("mailSettingsError");
-  const email = prompt("Send a test mail to which e-mail address?");
-  if (!email) return;
-  const urn = prompt("Enter a real URN from the Buyers list (for the badge link):") || "";
-  err.style.color = ""; err.textContent = "Sending…";
-  try {
-    const res = await fetch("/api/mail/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, urn }) });
-    const data = await res.json();
-    err.textContent = data.ok ? "Test OK — check the inbox (audience mode: contact added to Mailchimp)." : "Test failed: " + (data.error || "unknown error");
-  } catch (e) { err.textContent = e.message; }
-}
