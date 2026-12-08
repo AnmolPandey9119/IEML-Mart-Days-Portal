@@ -697,12 +697,42 @@ async function sendAisensyWelcome({ urn, fullName, phone }, ed) {
 //
 // BACKEND_PUBLIC_URL / BADGE_DOWNLOAD_PAGE_URL are shared with WhatsApp.
 // ---------------------------------------------------------------------
-function mandrillKey() { return cleanEnv(process.env.MANDRILL_API_KEY); }
-function mandrillTemplate() { return cleanEnv(process.env.MANDRILL_TEMPLATE_NAME); }
-function mcKey() { return cleanEnv(process.env.MAILCHIMP_API_KEY); }
-function mcAudience() { return cleanEnv(process.env.MAILCHIMP_AUDIENCE_ID); }
+// Mail settings are saved in the database (table portal_settings) from the
+// "Mail Settings" button on the Buyers page, so they survive redeploys,
+// restarts and every new edition (Clear Data never touches this table).
+// Environment variables with the same names still work as a fallback.
+const MAIL_SETTING_KEYS = [
+  "MANDRILL_API_KEY", "MANDRILL_TEMPLATE_NAME", "MAIL_FROM_EMAIL", "MAIL_FROM_NAME", "MAIL_SUBJECT",
+  "MAILCHIMP_API_KEY", "MAILCHIMP_AUDIENCE_ID", "MAILCHIMP_TAG",
+];
+const MAIL_SECRET_KEYS = ["MANDRILL_API_KEY", "MAILCHIMP_API_KEY"];
+let mailSettings = {};
+let settingsTableReady = false;
+async function refreshMailSettings() {
+  try {
+    if (!settingsTableReady) {
+      await pool.query(`CREATE TABLE IF NOT EXISTS portal_settings (
+        key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+      settingsTableReady = true;
+    }
+    const r = await pool.query("SELECT key, value FROM portal_settings WHERE key = ANY($1)", [MAIL_SETTING_KEYS]);
+    const next = {};
+    for (const row of r.rows) next[row.key] = row.value;
+    mailSettings = next;
+  } catch (err) {
+    console.error("could not load mail settings (using env only):", err.message);
+  }
+}
+function mcfg(k) {
+  const v = mailSettings[k];
+  return cleanEnv(v != null && String(v).trim() !== "" ? v : process.env[k]);
+}
+function mandrillKey() { return mcfg("MANDRILL_API_KEY"); }
+function mandrillTemplate() { return mcfg("MANDRILL_TEMPLATE_NAME"); }
+function mcKey() { return mcfg("MAILCHIMP_API_KEY"); }
+function mcAudience() { return mcfg("MAILCHIMP_AUDIENCE_ID"); }
 function mailMode() {
-  if (mandrillKey() && mandrillTemplate() && cleanEnv(process.env.MAIL_FROM_EMAIL)) return "transactional";
+  if (mandrillKey() && mandrillTemplate() && mcfg("MAIL_FROM_EMAIL")) return "transactional";
   if (mcKey() && mcAudience() && mcKey().includes("-")) return "audience";
   return null;
 }
@@ -720,14 +750,14 @@ async function sendMandrillWelcome({ urn, fullName, email }, ed) {
     VENUE: v.venue, CO_LOCATED: v.co_located, URN: urn, BADGE_LINK: v.badge_link, BADGE_URL: badgePdfUrl(urn),
   };
   const message = {
-    from_email: cleanEnv(process.env.MAIL_FROM_EMAIL),
-    from_name: cleanEnv(process.env.MAIL_FROM_NAME) || ed.event_name,
+    from_email: mcfg("MAIL_FROM_EMAIL"),
+    from_name: mcfg("MAIL_FROM_NAME") || ed.event_name,
     to: [{ email: String(email).trim(), name: v.name, type: "to" }],
     merge_language: "mailchimp",
     global_merge_vars: Object.keys(vars).map((k) => ({ name: k, content: String(vars[k] || "") })),
     tags: ["bulk-upload"],
   };
-  if (cleanEnv(process.env.MAIL_SUBJECT)) message.subject = cleanEnv(process.env.MAIL_SUBJECT);
+  if (mcfg("MAIL_SUBJECT")) message.subject = mcfg("MAIL_SUBJECT");
   try {
     const r = await fetch("https://mandrillapp.com/api/1.0/messages/send-template.json", {
       method: "POST",
@@ -762,7 +792,7 @@ async function sendMailchimpAudienceAdd({ urn, fullName, email, companyName }, e
       BADGE_URL: badgePdfUrl(urn),
     },
   };
-  if (cleanEnv(process.env.MAILCHIMP_TAG)) body.tags = [cleanEnv(process.env.MAILCHIMP_TAG)];
+  if (mcfg("MAILCHIMP_TAG")) body.tags = [mcfg("MAILCHIMP_TAG")];
   try {
     const r = await fetch(`https://${dc}.api.mailchimp.com/3.0/lists/${mcAudience()}/members/${hash}`, {
       method: "PUT",
@@ -796,19 +826,51 @@ async function sendWelcomeMail(job, ed) {
 // Mail diagnostics (login required).
 //   GET  /api/mail/status -> which mode is active / which env vars are visible (no secrets)
 //   POST /api/mail/test   -> body {email, urn (a real URN), fullName?} sends ONE real mail
-app.get("/api/mail/status", requireAuth, (req, res) => {
+app.get("/api/mail/status", requireAuth, async (req, res) => {
+  await refreshMailSettings();
   res.json({
     enabled: mailEnabled(),
     mode: mailMode(),
     MANDRILL_API_KEY: !!mandrillKey(),
     MANDRILL_TEMPLATE_NAME: mandrillTemplate() || null,
-    MAIL_FROM_EMAIL: cleanEnv(process.env.MAIL_FROM_EMAIL) || null,
+    MAIL_FROM_EMAIL: mcfg("MAIL_FROM_EMAIL") || null,
     MAILCHIMP_API_KEY: !!mcKey(),
     MAILCHIMP_AUDIENCE_ID: mcAudience() || null,
-    MAILCHIMP_TAG: cleanEnv(process.env.MAILCHIMP_TAG) || null,
+    MAILCHIMP_TAG: mcfg("MAILCHIMP_TAG") || null,
   });
 });
+// GET  /api/mail/settings -> current values (secrets masked) + which mode is active
+// PUT  /api/mail/settings -> save; a blank/omitted secret keeps the saved one
+app.get("/api/mail/settings", requireAuth, async (req, res) => {
+  await refreshMailSettings();
+  const values = {};
+  for (const k of MAIL_SETTING_KEYS) {
+    const v = mcfg(k);
+    values[k] = MAIL_SECRET_KEYS.includes(k) ? (v ? "••••" + v.slice(-4) : "") : v;
+  }
+  res.json({ values, secretKeys: MAIL_SECRET_KEYS, enabled: mailEnabled(), mode: mailMode() });
+});
+app.put("/api/mail/settings", requireAuth, async (req, res) => {
+  const body = (req.body && req.body.values) || {};
+  try {
+    await refreshMailSettings();
+    for (const k of MAIL_SETTING_KEYS) {
+      if (body[k] === undefined) continue;
+      const v = cleanEnv(body[k]);
+      if (MAIL_SECRET_KEYS.includes(k) && (v === "" || v.startsWith("••••"))) continue; // keep saved secret
+      await pool.query(
+        `INSERT INTO portal_settings (key, value, updated_at) VALUES ($1, $2, now())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [k, v]);
+    }
+    await refreshMailSettings();
+    res.json({ success: true, enabled: mailEnabled(), mode: mailMode() });
+  } catch (err) {
+    console.error("save mail settings failed:", err.message);
+    res.status(500).json({ error: "Could not save mail settings.", detail: err.message });
+  }
+});
 app.post("/api/mail/test", requireAuth, async (req, res) => {
+  await refreshMailSettings();
   if (!mailEnabled()) return res.status(400).json({ error: "Mail env not set on the server (see Mailchimp section in server.js), then redeploy." });
   const b = req.body || {};
   const r = await sendWelcomeMail({ urn: b.urn || "TEST01", fullName: b.fullName || "Test", email: b.email, companyName: b.companyName || "" }, await loadEditionForWhatsApp());
@@ -850,6 +912,7 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
     return res.status(400).json({ error: `Too many rows in one upload (max ${BULK_MAX_ROWS}).` });
   }
   const batchId = crypto.randomUUID();
+  await refreshMailSettings();
 
   // Pull existing emails/phones once up front so every row in this
   // batch can be checked in memory rather than one query per row.
@@ -1756,6 +1819,7 @@ if (require.main === module) {
     console.error("[fatal] Refusing to start: JWT_SECRET is required in production.");
     process.exit(1);
   }
+  refreshMailSettings();
   app.listen(PORT, () => {
     console.log(`IEML Mart Sourcing Days admin portal running at http://localhost:${PORT}`);
   });
