@@ -130,3 +130,14 @@ CREATE TABLE IF NOT EXISTS bulk_upload_batches (
   reverted_count INT
 );
 CREATE INDEX IF NOT EXISTS idx_bulk_upload_batches_created_at ON bulk_upload_batches (created_at DESC);
+-- 7) Extra check-ins — guests who arrive with a registered buyer. Append-only
+-- log; the newest row is the current extra count and the dashboard shows
+-- (real checked-in buyers + extra). Buyer rows are never touched. The portal
+-- also creates this table on first use, so running this is optional.
+CREATE TABLE IF NOT EXISTS checkin_adjustments (
+  id SERIAL PRIMARY KEY,
+  extra_total INTEGER NOT NULL CHECK (extra_total >= 0),
+  previous_extra INTEGER NOT NULL DEFAULT 0,
+  changed_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

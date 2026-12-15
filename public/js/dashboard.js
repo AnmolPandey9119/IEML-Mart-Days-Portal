@@ -201,7 +201,7 @@ async function renderOverview() {
     viewArea.innerHTML = `
       <div class="stat-grid stat-grid-6">
         <div class="stat-card"><div class="stat-card-icon">${ic('users')}</div><div class="num">${buyersRes.total ?? 0}</div><div class="label">Total Registered Buyers</div></div>
-        <div class="stat-card"><div class="stat-card-icon">${ic('checkCircle')}</div><div class="num">${analytics.attended ?? 0}</div><div class="label">Checked In at Mart</div></div>
+        <div class="stat-card" data-ci-edit style="-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;"><div class="stat-card-icon">${ic('checkCircle')}</div><div class="num">${analytics.attendedTotal ?? analytics.attended ?? 0}</div><div class="label">Checked In at Mart</div></div>
         <div class="stat-card"><div class="stat-card-icon">${ic('clock')}</div><div class="num">${analytics.notAttended ?? 0}</div><div class="label">Yet to Arrive</div></div>
         <div class="stat-card"><div class="stat-card-icon">${ic('store')}</div><div class="num">${ownersRes.total ?? 0}</div><div class="label">Mart Owners Registered</div></div>
         <div class="stat-card"><div class="stat-card-icon">${ic('door')}</div><div class="num">${ownerAnalytics.openYes ?? 0}</div><div class="label">Opening Mart on Event Days</div></div>
@@ -224,6 +224,8 @@ async function renderOverview() {
         </div>
       </div>
     `;
+    const ciCard = viewArea.querySelector("[data-ci-edit]");
+    if (ciCard) ciCard.addEventListener("click", () => openCheckinEdit(renderOverview));
     viewArea.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const label = btn.querySelector("span");
@@ -1591,7 +1593,7 @@ async function renderBuyerAnalytics(body) {
 
       <div class="stat-grid">
         <div class="stat-card"><div class="stat-card-icon">${ic('users')}</div><div class="num">${data.total}</div><div class="label">Total buyers</div></div>
-        <div class="stat-card"><div class="stat-card-icon">${ic('checkCircle')}</div><div class="num">${data.attended}</div><div class="label">Checked In</div></div>
+        <div class="stat-card" data-ci-edit style="-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;"><div class="stat-card-icon">${ic('checkCircle')}</div><div class="num">${data.attendedTotal ?? data.attended}</div><div class="label">Checked In</div></div>
         <div class="stat-card"><div class="stat-card-icon">${ic('clock')}</div><div class="num">${data.notAttended}</div><div class="label">Yet to Arrive</div></div>
         <div class="stat-card"><div class="stat-card-icon">${ic('trendingUp')}</div><div class="num">${turnoutPct}%</div><div class="label">Turnout So Far</div></div>
         <div class="stat-card"><div class="stat-card-icon" style="color:#1e8e5a">${ic('dot')}</div><div class="num">${approved ? approved.count : 0}</div><div class="label">Approved</div></div>
@@ -1650,6 +1652,8 @@ async function renderBuyerAnalytics(body) {
       </div>
     `;
 
+    const ciCardA = body.querySelector("[data-ci-edit]");
+    if (ciCardA) ciCardA.addEventListener("click", () => openCheckinEdit(() => renderBuyerAnalytics(body)));
     if (data.total) {
       makeDoughnut("chkCheckin", ["Checked In", "Yet to Arrive"], [data.attended, data.notAttended], ["#1f7a4d", "#efe0ea"], "checkin");
     }
@@ -2063,3 +2067,104 @@ function openDangerConfirmModal(message, onConfirm, onDone) {
 // ---------------------------------------------------------------------
 
 init();
+
+// ---------------------------------------------------------------------
+// Hidden "extra check-ins" editor. There is no visible control for this:
+// tapping the "Checked In" number opens it. It only ever sets the number
+// of EXTRA people (guests who came along with a registered buyer) that is
+// added on top of the real checked-in buyers — no buyer record, attended
+// tick or print count is changed. See PUT /api/checkins/extra.
+// ---------------------------------------------------------------------
+let checkinEditOpen = false;
+async function openCheckinEdit(onSaved) {
+  if (checkinEditOpen) return;
+  checkinEditOpen = true;
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop show";
+  backdrop.innerHTML = `
+    <div class="modal-card" style="max-width:380px;">
+      <h2>Checked-in count</h2>
+      <div class="ci-body"><div class="loading-state">Loading…</div></div>
+    </div>`;
+  document.body.appendChild(backdrop);
+  const body = backdrop.querySelector(".ci-body");
+  const close = () => {
+    checkinEditOpen = false;
+    document.removeEventListener("keydown", onKey);
+    backdrop.remove();
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+  backdrop.addEventListener("mousedown", (e) => { if (e.target === backdrop) close(); });
+
+  let data;
+  try {
+    const r = await fetch("/api/analytics/buyers");
+    data = await r.json();
+    if (!r.ok) throw new Error(data.error || "Could not load.");
+  } catch (err) {
+    body.innerHTML = `<div class="modal-error">${esc(err.message)}</div>
+      <div class="modal-actions"><button class="btn" type="button" id="ciClose">Close</button></div>`;
+    body.querySelector("#ciClose").addEventListener("click", close);
+    return;
+  }
+
+  const real = data.attended || 0;
+  const startExtra = data.extraCheckins || 0;
+  body.innerHTML = `
+    <p style="font-size:13.5px;color:#45243d;line-height:1.5;margin:0 0 12px;">
+      Registered buyers checked in: <strong>${real}</strong>.<br>
+      Add anyone who came along with a buyer below.
+    </p>
+    <div class="field" style="margin-bottom:0;">
+      <label for="ciExtra">Extra people</label>
+      <input type="number" id="ciExtra" inputmode="numeric" min="0" max="10000" step="1" value="${startExtra}" />
+    </div>
+    <p style="font-size:14px;margin:12px 0 0;">Total shown: <strong id="ciTotal">${real + startExtra}</strong></p>
+    <div class="modal-error" id="ciError"></div>
+    <div class="modal-actions">
+      <button class="btn" type="button" id="ciCancel">Cancel</button>
+      <button class="btn primary" type="button" id="ciSave">Save</button>
+    </div>`;
+  const input = body.querySelector("#ciExtra");
+  const totalEl = body.querySelector("#ciTotal");
+  const errEl = body.querySelector("#ciError");
+  const saveBtn = body.querySelector("#ciSave");
+  const parse = () => {
+    const v = input.value.trim();
+    return /^\d+$/.test(v) ? Number(v) : NaN;
+  };
+  input.addEventListener("input", () => {
+    const n = parse();
+    totalEl.textContent = Number.isInteger(n) ? real + n : "—";
+  });
+  body.querySelector("#ciCancel").addEventListener("click", close);
+  const save = async () => {
+    const n = parse();
+    if (!Number.isInteger(n) || n < 0 || n > 10000) {
+      errEl.textContent = "Enter a whole number between 0 and 10000.";
+      return;
+    }
+    if (n === startExtra) { close(); return; }
+    errEl.textContent = "";
+    saveBtn.disabled = true;
+    try {
+      const r = await fetch("/api/checkins/extra", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ extra: n }),
+      });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(out.error || "Could not save.");
+      close();
+      if (typeof onSaved === "function") onSaved();
+    } catch (err) {
+      errEl.textContent = err.message;
+      saveBtn.disabled = false;
+    }
+  };
+  saveBtn.addEventListener("click", save);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
+  input.focus();
+  input.select();
+}

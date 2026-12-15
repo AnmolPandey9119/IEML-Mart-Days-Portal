@@ -1125,6 +1125,100 @@ app.post("/api/buyers/bulk/:batchId/revert", requireAuth, async (req, res) => {
 
 // ---------------------------------------------------------------------
 
+// ---------------------------------------------------------------------
+// Extra check-ins (guests who walk in with a registered buyer).
+// Stored as an APPEND-ONLY log in its own table — buyer rows, attended
+// flags and print counts are never touched. The current extra count is
+// simply the newest row, so every past value stays on record, and the
+// displayed total = real checked-in buyers + extra, which keeps going up
+// automatically as more buyers check in. The table is created on first
+// use (CREATE TABLE IF NOT EXISTS), so no manual migration is needed.
+// ---------------------------------------------------------------------
+let checkinExtrasReady = null;
+function ensureCheckinExtrasTable() {
+  if (!checkinExtrasReady) {
+    checkinExtrasReady = pool
+      .query(
+        `CREATE TABLE IF NOT EXISTS checkin_adjustments (
+           id SERIAL PRIMARY KEY,
+           extra_total INTEGER NOT NULL CHECK (extra_total >= 0),
+           previous_extra INTEGER NOT NULL DEFAULT 0,
+           changed_by TEXT,
+           created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+         )`
+      )
+      .catch((err) => {
+        checkinExtrasReady = null; // retry next time instead of caching a failure
+        throw err;
+      });
+  }
+  return checkinExtrasReady;
+}
+
+async function getExtraCheckins(db = pool) {
+  await ensureCheckinExtrasTable();
+  const r = await db.query("SELECT extra_total FROM checkin_adjustments ORDER BY id DESC LIMIT 1");
+  return r.rows[0] ? r.rows[0].extra_total : 0;
+}
+
+async function countRealCheckins(db = pool) {
+  const r = await db.query(`SELECT COUNT(*)::int AS n FROM ${buyers_TABLE} WHERE ${COL.attended} = TRUE`);
+  return r.rows[0].n;
+}
+
+// Used by the "reset check-ins" / "new edition" actions: logs extra = 0
+// (does not delete the history). Never lets a failure here break the reset.
+async function resetExtraCheckinsLog(db, adminName) {
+  try {
+    await ensureCheckinExtrasTable();
+  } catch (err) {
+    console.error("extra check-ins reset skipped (table unavailable):", err.message);
+    return;
+  }
+  const prev = await getExtraCheckins(db);
+  if (prev > 0) {
+    await db.query(
+      "INSERT INTO checkin_adjustments (extra_total, previous_extra, changed_by) VALUES (0, $1, $2)",
+      [prev, adminName || null]
+    );
+  }
+}
+
+// PUT /api/checkins/extra  { extra: <whole number >= 0> }
+// Sets the number of extra (unregistered) people counted as checked in.
+// Absolute value, so retries / double taps are harmless.
+app.put("/api/checkins/extra", requireAuth, async (req, res) => {
+  const raw = req.body ? req.body.extra : undefined;
+  const extra = typeof raw === "number" ? raw : /^\d+$/.test(String(raw ?? "").trim()) ? Number(raw) : NaN;
+  if (!Number.isInteger(extra) || extra < 0 || extra > 10000) {
+    return res.status(400).json({ error: "Enter a whole number between 0 and 10000." });
+  }
+  let client;
+  try {
+    await ensureCheckinExtrasTable();
+    client = await pool.connect();
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(947331)"); // serialise concurrent edits
+    const previous = await getExtraCheckins(client);
+    if (previous !== extra) {
+      await client.query(
+        "INSERT INTO checkin_adjustments (extra_total, previous_extra, changed_by) VALUES ($1, $2, $3)",
+        [extra, previous, (req.admin && req.admin.username) || null]
+      );
+    }
+    await client.query("COMMIT");
+    const attended = await countRealCheckins();
+    console.log(`[checkin-extra] ${req.admin && req.admin.username}: ${previous} -> ${extra}`);
+    res.json({ success: true, extra, previous, attended, attendedTotal: attended + extra });
+  } catch (err) {
+    if (client) { try { await client.query("ROLLBACK"); } catch { /* ignore */ } }
+    console.error("set extra check-ins failed:", err.message);
+    res.status(500).json({ error: "Could not save. Nothing was changed.", detail: err.message });
+  } finally {
+    if (client) client.release();
+  }
+});
+
 app.get("/api/analytics/buyers", requireAuth, async (req, res) => {
   try {
     const labels = ["total", "buyerType", "country", "trend", "attended", "status", "state", "knownThrough", "source"];
@@ -1174,9 +1268,20 @@ app.get("/api/analytics/buyers", requireAuth, async (req, res) => {
       else notAttendedCount += r.count;
     });
 
+    // Extra guests counted by hand. If this ever fails, analytics still
+    // loads — it just shows the real count (extra = 0).
+    let extraCheckins = 0;
+    try {
+      extraCheckins = await getExtraCheckins();
+    } catch (e) {
+      console.error("extra check-ins lookup failed:", e.message);
+    }
+
     res.json({
       total: total.rows[0] ? total.rows[0].count : 0,
       attended: attendedCount,
+      extraCheckins,
+      attendedTotal: attendedCount + extraCheckins,
       notAttended: notAttendedCount,
       byBuyerType: buyerType.rows,
       byCountry: country.rows,
@@ -1677,10 +1782,13 @@ const CLEAR_TARGETS = {
   },
   checkins: {
     phrase: "RESET CHECK-INS",
-    run: async (db) =>
-      (await db.query(
+    run: async (db) => {
+      const n = (await db.query(
         `UPDATE ${buyers_TABLE} SET ${COL.attended} = FALSE, ${COL.attendedAt} = NULL WHERE ${COL.attended} = TRUE`
-      )).rowCount,
+      )).rowCount;
+      await resetExtraCheckinsLog(db, null); // extra guests belong to the same edition's check-ins
+      return n;
+    },
   },
   bulkLog: {
     phrase: "CLEAR UPLOAD LOG",
@@ -1696,6 +1804,7 @@ const CLEAR_TARGETS = {
       out.printHistory = (await db.query("DELETE FROM badge_print_log")).rowCount;
       out.buyers = (await db.query(`DELETE FROM ${buyers_TABLE}`)).rowCount;
       out.bulkLog = (await db.query("DELETE FROM bulk_upload_batches")).rowCount;
+      await resetExtraCheckinsLog(db, null);
       return out;
     },
   },
