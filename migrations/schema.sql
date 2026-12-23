@@ -141,3 +141,10 @@ CREATE TABLE IF NOT EXISTS checkin_adjustments (
   changed_by TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 8) Per-buyer delivery status for Bulk Upload (the portal also adds these on first use).
+ALTER TABLE mart_days_registrations
+  ADD COLUMN IF NOT EXISTS mail_status TEXT, ADD COLUMN IF NOT EXISTS mail_error TEXT,
+  ADD COLUMN IF NOT EXISTS mail_claimed_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS wa_status TEXT, ADD COLUMN IF NOT EXISTS wa_error TEXT,
+  ADD COLUMN IF NOT EXISTS wa_claimed_at TIMESTAMPTZ;

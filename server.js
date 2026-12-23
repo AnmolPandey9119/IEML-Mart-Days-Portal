@@ -133,7 +133,7 @@ const VISITOR_LIST_COLUMNS = [
   { key: "createdAt", label: "Registered On" },
 ];
 
-app.use(express.json());
+app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
 
 app.get("/", (req, res) => res.redirect("/login.html"));
@@ -697,14 +697,18 @@ async function sendAisensyWelcome({ urn, fullName, phone }, ed) {
 //
 // BACKEND_PUBLIC_URL / BADGE_DOWNLOAD_PAGE_URL are shared with WhatsApp.
 // ---------------------------------------------------------------------
-function mandrillKey() { return cleanEnv(process.env.MANDRILL_API_KEY); }
+// The registration backend (ieml-badgedesk) uses MAILCHIMP_TRANSACTIONAL_API_KEY /
+// MAILCHIMP_SENDER_EMAIL. Both spellings work, so those values can be copied as-is.
+function mandrillKey() { return cleanEnv(process.env.MANDRILL_API_KEY || process.env.MAILCHIMP_TRANSACTIONAL_API_KEY); }
+function mailFromEmail() { return cleanEnv(process.env.MAIL_FROM_EMAIL || process.env.MAILCHIMP_SENDER_EMAIL); }
+function mailFromName() { return cleanEnv(process.env.MAIL_FROM_NAME || process.env.MAILCHIMP_SENDER_NAME); }
 function mandrillTemplate() { return cleanEnv(process.env.MANDRILL_TEMPLATE_NAME); }
 function mcKey() { return cleanEnv(process.env.MAILCHIMP_API_KEY); }
 function mcAudience() { return cleanEnv(process.env.MAILCHIMP_AUDIENCE_ID); }
 function mailMode() {
   // Simple setup: only MANDRILL_API_KEY + MAIL_FROM_EMAIL are required.
   // MANDRILL_TEMPLATE_NAME is optional (if absent, a built-in mail is sent).
-  if (mandrillKey() && cleanEnv(process.env.MAIL_FROM_EMAIL)) return "transactional";
+  if (mandrillKey() && mailFromEmail()) return "transactional";
   if (mcKey() && mcAudience() && mcKey().includes("-")) return "audience";
   return null;
 }
@@ -722,8 +726,8 @@ async function sendMandrillWelcome({ urn, fullName, email }, ed) {
     VENUE: v.venue, CO_LOCATED: v.co_located, URN: urn, BADGE_LINK: v.badge_link, BADGE_URL: badgePdfUrl(urn),
   };
   const message = {
-    from_email: cleanEnv(process.env.MAIL_FROM_EMAIL),
-    from_name: cleanEnv(process.env.MAIL_FROM_NAME) || ed.event_name,
+    from_email: mailFromEmail(),
+    from_name: mailFromName() || ed.event_name,
     to: [{ email: String(email).trim(), name: v.name, type: "to" }],
     merge_language: "mailchimp",
     global_merge_vars: Object.keys(vars).map((k) => ({ name: k, content: String(vars[k] || "") })),
@@ -827,7 +831,7 @@ app.get("/api/mail/status", requireAuth, (req, res) => {
     mode: mailMode(),
     MANDRILL_API_KEY: !!mandrillKey(),
     MANDRILL_TEMPLATE_NAME: mandrillTemplate() || null,
-    MAIL_FROM_EMAIL: cleanEnv(process.env.MAIL_FROM_EMAIL) || null,
+    MAIL_FROM_EMAIL: mailFromEmail() || null,
     MAILCHIMP_API_KEY: !!mcKey(),
     MAILCHIMP_AUDIENCE_ID: mcAudience() || null,
     MAILCHIMP_TAG: cleanEnv(process.env.MAILCHIMP_TAG) || null,
@@ -864,6 +868,104 @@ app.post("/api/whatsapp/test", requireAuth, async (req, res) => {
   res.json(r);
 });
 
+// ---------------------------------------------------------------------
+// Delivery tracking. Every bulk-uploaded row carries its own e-mail and
+// WhatsApp status (pending -> sending -> sent / failed), so the counts come
+// from the database and survive timeouts, closed tabs and redeploys.
+// ---------------------------------------------------------------------
+let notifyColumnsReady = null;
+function ensureNotifyColumns() {
+  if (!notifyColumnsReady) {
+    notifyColumnsReady = pool
+      .query(`ALTER TABLE ${buyers_TABLE}
+        ADD COLUMN IF NOT EXISTS mail_status TEXT, ADD COLUMN IF NOT EXISTS mail_error TEXT,
+        ADD COLUMN IF NOT EXISTS mail_claimed_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS wa_status TEXT, ADD COLUMN IF NOT EXISTS wa_error TEXT,
+        ADD COLUMN IF NOT EXISTS wa_claimed_at TIMESTAMPTZ`)
+      .catch((err) => { notifyColumnsReady = null; throw err; });
+  }
+  return notifyColumnsReady;
+}
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function batchDelivery(batchId) {
+  const count = (p) => ["pending", "sending", "sent", "failed"]
+    .map((st) => `COUNT(*) FILTER (WHERE ${p}_status = '${st}')::int AS ${p}_${st}`).join(", ");
+  const { rows } = await pool.query(
+    `SELECT COUNT(*)::int AS total, ${count("mail")}, ${count("wa")}
+     FROM ${buyers_TABLE} WHERE ${COL.bulkBatchId} = $1`, [batchId]);
+  const errors = await pool.query(
+    `SELECT ${COL.email} AS email, ${COL.phone} AS phone, mail_status, mail_error, wa_status, wa_error
+     FROM ${buyers_TABLE} WHERE ${COL.bulkBatchId} = $1 AND (mail_status = 'failed' OR wa_status = 'failed')
+     LIMIT 50`, [batchId]);
+  return { ...rows[0], errors: errors.rows };
+}
+
+// Claims a few pending rows (SKIP LOCKED: two tabs never send the same one),
+// sends them, and records each result.
+async function sendPending(batchId, prefix, send, edition) {
+  const claimed = await pool.query(
+    `UPDATE ${buyers_TABLE} SET ${prefix}_status = 'sending', ${prefix}_claimed_at = now()
+     WHERE ${COL.id} IN (SELECT ${COL.id} FROM ${buyers_TABLE}
+       WHERE ${COL.bulkBatchId} = $1 AND ${prefix}_status = 'pending'
+       LIMIT 5 FOR UPDATE SKIP LOCKED)
+     RETURNING ${COL.urn} AS urn, ${COL.fullName} AS "fullName", ${COL.email} AS email,
+       ${COL.phone} AS phone, ${COL.companyName} AS "companyName"`, [batchId]);
+  let authError = false;
+  await Promise.all(claimed.rows.map(async (job) => {
+    let r;
+    try { r = await send(job, edition); } catch (err) { r = { ok: false, error: err.message }; }
+    if (r.authError) authError = true;
+    await pool.query(
+      `UPDATE ${buyers_TABLE} SET ${prefix}_status = $2, ${prefix}_error = $3 WHERE ${COL.id} = $1`,
+      [job.urn, r.ok ? "sent" : "failed", r.ok ? null : String(r.error || "unknown error").slice(0, 300)]);
+  }));
+  return authError;
+}
+
+// One small step per request, so it fits inside any serverless time limit.
+app.post("/api/buyers/bulk/:batchId/send", requireAuth, async (req, res) => {
+  const { batchId } = req.params;
+  if (!UUID_RE.test(batchId)) return res.status(400).json({ error: "Invalid batch id." });
+  try {
+    await ensureNotifyColumns();
+    const mailOn = mailEnabled(), waOn = aisensyEnabled();
+    let authError = false;
+    if (mailOn || waOn) {
+      const edition = await loadEditionForWhatsApp();
+      const results = await Promise.all([
+        mailOn ? sendPending(batchId, "mail", sendWelcomeMail, edition) : false,
+        waOn ? sendPending(batchId, "wa", sendAisensyWelcome, edition) : false,
+      ]);
+      authError = results.some(Boolean);
+    }
+    const d = await batchDelivery(batchId);
+    const remaining = (mailOn ? d.mail_pending : 0) + (waOn ? d.wa_pending : 0);
+    res.json({ mailEnabled: mailOn, whatsappEnabled: waOn, authError, remaining, ...d });
+  } catch (err) {
+    console.error("bulk send failed:", err.message);
+    res.status(500).json({ error: "Could not send.", detail: err.message });
+  }
+});
+
+// Puts failed rows (and rows stuck in 'sending' for 5+ minutes) back in the queue.
+app.post("/api/buyers/bulk/:batchId/retry", requireAuth, async (req, res) => {
+  const { batchId } = req.params;
+  if (!UUID_RE.test(batchId)) return res.status(400).json({ error: "Invalid batch id." });
+  try {
+    await ensureNotifyColumns();
+    for (const p of ["mail", "wa"]) {
+      await pool.query(
+        `UPDATE ${buyers_TABLE} SET ${p}_status = 'pending', ${p}_error = NULL
+         WHERE ${COL.bulkBatchId} = $1 AND (${p}_status = 'failed'
+           OR (${p}_status = 'sending' AND ${p}_claimed_at < now() - interval '5 minutes'))`, [batchId]);
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: "Could not retry.", detail: err.message });
+  }
+});
+
 app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
   const rows = Array.isArray(req.body && req.body.rows) ? req.body.rows : [];
   const source = req.body && req.body.source;
@@ -874,7 +976,18 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
   if (rows.length > BULK_MAX_ROWS) {
     return res.status(400).json({ error: `Too many rows in one upload (max ${BULK_MAX_ROWS}).` });
   }
-  const batchId = crypto.randomUUID();
+  // The page uploads large files in pieces that share one batchId.
+  const given = req.body.batchId;
+  const batchId = UUID_RE.test(String(given || "")) ? given : crypto.randomUUID();
+  const rowOffset = Number.isInteger(req.body.rowOffset) && req.body.rowOffset >= 0 ? req.body.rowOffset : 0;
+  try {
+    await ensureNotifyColumns();
+    await pool.query(
+      `INSERT INTO bulk_upload_batches (id, source) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`,
+      [batchId, source]);
+  } catch (err) {
+    return res.status(500).json({ error: "Could not start the upload.", detail: err.message });
+  }
 
   // Pull existing emails/phones once up front so every row in this
   // batch can be checked in memory rather than one query per row.
@@ -895,15 +1008,6 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
   let inserted = 0;
   const failed = [];
   const duplicates = [];
-  const whatsappEnabled = aisensyEnabled();
-  let whatsappSent = 0;
-  const whatsappFailed = [];
-  const waJobs = [];
-  const mailOn = mailEnabled();
-  let mailSent = 0;
-  const mailFailed = [];
-  const mailJobs = [];
-  const waEdition = (whatsappEnabled || mailOn) ? await loadEditionForWhatsApp() : null;
 
   for (let i = 0; i < rows.length; i++) {
     const raw = rows[i] || {};
@@ -915,7 +1019,7 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
     if (emailDupe || phoneDupe) {
       const reason = emailDupe && phoneDupe ? "email and phone already exist"
         : emailDupe ? "email already exists" : "phone number already exists";
-      duplicates.push({ row: i + 2, error: reason, email: raw.email || "", phone: raw.phone || "" });
+      duplicates.push({ row: rowOffset + i + 2, error: reason, email: raw.email || "", phone: raw.phone || "" });
       continue; // skip inserting this row entirely
     }
     // Mark as seen immediately (not just after a successful insert) so
@@ -926,6 +1030,9 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
 
     const cols = [COL.id, COL.source, COL.bulkBatchId, COL.createdAt];
     const staticValues = [source, batchId, new Date()]; // URN is generated per attempt below, prepended each time
+    // Queued for delivery in the same INSERT, so no row can be missed.
+    cols.push("mail_status", "wa_status");
+    staticValues.push("pending", "pending");
 
     // NOT NULL columns — always included, blank becomes "" rather than
     // being omitted, so the row is never rejected over a missing value.
@@ -947,7 +1054,6 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
     const placeholders = cols.map((_, idx) => `$${idx + 1}`);
     let rowInserted = false;
     let lastErr = null;
-    let insertedUrn = null;
     // Up to 5 tries: a fresh random URN each attempt, in case of a
     // (very unlikely) collision with an existing 6-character code.
     for (let attempt = 0; attempt < 5 && !rowInserted; attempt++) {
@@ -958,7 +1064,6 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
           values
         );
         rowInserted = true;
-        insertedUrn = values[0];
         inserted++;
       } catch (err) {
         lastErr = err;
@@ -966,63 +1071,7 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
       }
     }
     if (!rowInserted) {
-      failed.push({ row: i + 2, error: lastErr ? lastErr.message : "Unknown error while inserting row." });
-    } else {
-      if (whatsappEnabled) {
-        waJobs.push({
-          row: i + 2,
-          phone: raw.phone || "",
-          payload: { urn: insertedUrn, fullName: String(raw.fullName || "").trim(), phone: raw.phone },
-        });
-      }
-      if (mailOn) {
-        mailJobs.push({
-          row: i + 2,
-          email: raw.email || "",
-          payload: { urn: insertedUrn, fullName: String(raw.fullName || "").trim(), email: raw.email, companyName: raw.companyName },
-        });
-      }
-    }
-  }
-
-  // Registration done -> trigger the same WhatsApp as the public form.
-  // Sent 5 at a time (not one-by-one) so big uploads stay inside the
-  // serverless time limit.
-  let whatsappAuthError = false;
-  for (let i = 0; i < waJobs.length; i += 5) {
-    const chunk = waJobs.slice(i, i + 5);
-    const results = await Promise.all(chunk.map((j) => sendAisensyWelcome(j.payload, waEdition)));
-    results.forEach((wa, idx) => {
-      if (wa.ok) whatsappSent++;
-      else {
-        if (wa.authError) whatsappAuthError = true;
-        console.error("AiSensy send failed (row " + chunk[idx].row + "):", wa.error);
-        whatsappFailed.push({ row: chunk[idx].row, phone: chunk[idx].phone, error: wa.error });
-      }
-    });
-    // Bad API key fails every row identically — stop instead of hammering AiSensy.
-    if (whatsappAuthError && whatsappSent === 0) {
-      for (const j of waJobs.slice(i + 5)) whatsappFailed.push({ row: j.row, phone: j.phone, error: "skipped (API key rejected)" });
-      break;
-    }
-  }
-
-  // Same for the Mailchimp mail — also 5 at a time.
-  let mailAuthError = false;
-  for (let i = 0; i < mailJobs.length; i += 5) {
-    const chunk = mailJobs.slice(i, i + 5);
-    const results = await Promise.all(chunk.map((j) => sendWelcomeMail(j.payload, waEdition)));
-    results.forEach((m, idx) => {
-      if (m.ok) mailSent++;
-      else {
-        if (m.authError) mailAuthError = true;
-        console.error("Mail send failed (row " + chunk[idx].row + "):", m.error);
-        mailFailed.push({ row: chunk[idx].row, email: chunk[idx].email, error: m.error });
-      }
-    });
-    if (mailAuthError && mailSent === 0) {
-      for (const j of mailJobs.slice(i + 5)) mailFailed.push({ row: j.row, email: j.email, error: "skipped (API key rejected)" });
-      break;
+      failed.push({ row: rowOffset + i + 2, error: lastErr ? lastErr.message : "Unknown error while inserting row." });
     }
   }
 
@@ -1031,9 +1080,9 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
   // in Bulk Upload History with an accurate picture of what happened.
   try {
     await pool.query(
-      `INSERT INTO bulk_upload_batches (id, source, inserted_count, duplicate_count, failed_count)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [batchId, source, inserted, duplicates.length, failed.length]
+      `UPDATE bulk_upload_batches SET inserted_count = inserted_count + $2,
+         duplicate_count = duplicate_count + $3, failed_count = failed_count + $4 WHERE id = $1`,
+      [batchId, inserted, duplicates.length, failed.length]
     );
   } catch (err) {
     console.error("could not log bulk upload batch:", err.message);
@@ -1048,17 +1097,6 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
     failed: failed.slice(0, 50),
     duplicateCount: duplicates.length,
     duplicates: duplicates.slice(0, 50),
-    whatsappEnabled,
-    whatsappSent,
-    whatsappFailedCount: whatsappFailed.length,
-    whatsappAuthError,
-    whatsappFailed: whatsappFailed.slice(0, 50),
-    mailEnabled: mailOn,
-    mailMode: mailMode(),
-    mailSent,
-    mailFailedCount: mailFailed.length,
-    mailAuthError,
-    mailFailed: mailFailed.slice(0, 50),
   });
 });
 
@@ -1072,10 +1110,17 @@ app.post("/api/buyers/bulk", requireAuth, async (req, res) => {
 // ---------------------------------------------------------------------
 app.get("/api/buyers/bulk/batches", requireAuth, async (req, res) => {
   try {
+    await ensureNotifyColumns();
     const result = await pool.query(`
       SELECT b.id, b.source, b.inserted_count, b.duplicate_count, b.failed_count,
              b.created_at, b.reverted_at, b.reverted_count,
-             COUNT(m.${COL.id})::int AS current_count
+             COUNT(m.${COL.id})::int AS current_count,
+             COUNT(*) FILTER (WHERE m.mail_status = 'sent')::int AS mail_sent,
+             COUNT(*) FILTER (WHERE m.mail_status = 'failed')::int AS mail_failed,
+             COUNT(*) FILTER (WHERE m.mail_status IN ('pending','sending'))::int AS mail_pending,
+             COUNT(*) FILTER (WHERE m.wa_status = 'sent')::int AS wa_sent,
+             COUNT(*) FILTER (WHERE m.wa_status = 'failed')::int AS wa_failed,
+             COUNT(*) FILTER (WHERE m.wa_status IN ('pending','sending'))::int AS wa_pending
       FROM bulk_upload_batches b
       LEFT JOIN ${buyers_TABLE} m ON m.${COL.bulkBatchId} = b.id
       GROUP BY b.id
@@ -1097,7 +1142,6 @@ app.get("/api/buyers/bulk/batches", requireAuth, async (req, res) => {
 // longer part of the count. Safe to call again on an already-reverted
 // batch — it will just report 0 rows removed the second time.
 // ---------------------------------------------------------------------
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 app.post("/api/buyers/bulk/:batchId/revert", requireAuth, async (req, res) => {
   const { batchId } = req.params;
   if (!UUID_RE.test(batchId)) {

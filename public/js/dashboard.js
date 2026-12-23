@@ -1053,52 +1053,74 @@ document.getElementById("bulkUploadModalSubmit").addEventListener("click", async
   }
   submitBtn.disabled = true;
   submitBtn.textContent = "Importing…";
+  const previewEl = document.getElementById("bulkUploadPreview");
+  const rows = bulkUploadParsedRows;
+  const total = { inserted: 0, duplicates: 0, failed: [] };
+  const batchId = crypto.randomUUID();
   try {
-    const res = await fetch("/api/buyers/bulk", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rows: bulkUploadParsedRows, source: bulkUploadSelectedSource }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Bulk upload failed.");
-    const previewEl = document.getElementById("bulkUploadPreview");
-    // Duplicates are only ever skipped for a mechanical reason (email or
-    // phone already exists) — a count is enough here, no need to list
-    // every single row. The Bulk Upload History panel has a Revert
-    // button in case the whole batch needs undoing instead.
-    previewEl.innerHTML = `
-      <div class="empty-state" style="text-align:left;padding:12px;">
-        <b style="color:var(--success);">${data.inserted} buyer${data.inserted === 1 ? "" : "s"} imported</b> with Source: ${esc(bulkUploadSelectedSource)}.
-        ${data.duplicateCount ? `<br><span style="color:var(--warning, #b8860b);">${data.duplicateCount} row${data.duplicateCount === 1 ? "" : "s"} skipped as duplicates (email or phone already exists).</span>` : ""}
-        ${data.whatsappEnabled
-          ? `<br><b style="color:var(--success);">${data.whatsappSent} WhatsApp message${data.whatsappSent === 1 ? "" : "s"} sent.</b>`
-          : `<br><span style="color:var(--warning, #b8860b);">WhatsApp not configured (AISENSY_API_KEY / AISENSY_CAMPAIGN_NAME missing) — no messages sent.</span>`}
-        ${data.whatsappAuthError ? `<br><b style="color:var(--error);">WhatsApp not sent for ${data.whatsappFailedCount} buyer${data.whatsappFailedCount === 1 ? "" : "s"}: AiSensy rejected the API key (401).</b><br><span style="font-size:12.5px;">${esc(data.whatsappFailed[0].error)}</span>` : data.whatsappFailedCount ? `<br><span style="color:var(--error);">${data.whatsappFailedCount} WhatsApp message${data.whatsappFailedCount === 1 ? "" : "s"} failed:</span>
-          <ul style="margin:6px 0 0 18px;font-size:12.5px;">
-            ${data.whatsappFailed.map((f) => `<li>Row ${f.row} (${esc(f.phone)}): ${esc(f.error)}</li>`).join("")}
-          </ul>` : ""}
-        ${data.mailEnabled
-          ? `<br><b style="color:var(--success);">${data.mailSent} ${data.mailMode === "audience" ? "buyer" + (data.mailSent === 1 ? "" : "s") + " added to Mailchimp audience (welcome mail triggers from there)" : "e-mail" + (data.mailSent === 1 ? "" : "s") + " sent"}.</b>`
-          : `<br><span style="color:var(--warning, #b8860b);">Mail not configured (set MANDRILL_API_KEY and MAIL_FROM_EMAIL on the server) — no e-mails sent.</span>`}
-        ${data.mailFailedCount ? `<br><span style="color:var(--error);">${data.mailFailedCount} e-mail${data.mailFailedCount === 1 ? "" : "s"} failed:</span>
-          <ul style="margin:6px 0 0 18px;font-size:12.5px;">
-            ${data.mailFailed.map((m) => `<li>Row ${m.row} (${esc(m.email)}): ${esc(m.error)}</li>`).join("")}
-          </ul>` : ""}
-        ${data.failedCount ? `<br><span style="color:var(--error);">${data.failedCount} row${data.failedCount === 1 ? "" : "s"} failed:</span>
-          <ul style="margin:6px 0 0 18px;font-size:12.5px;">
-            ${data.failed.map((f) => `<li>Row ${f.row}: ${esc(f.error)}</li>`).join("")}
-          </ul>` : ""}
-      </div>
-    `;
+    for (let i = 0; i < rows.length; i += 100) {
+      submitBtn.textContent = `Importing ${Math.min(i + 100, rows.length)} / ${rows.length}…`;
+      const data = await postJson("/api/buyers/bulk", {
+        rows: rows.slice(i, i + 100), source: bulkUploadSelectedSource, batchId, rowOffset: i,
+      });
+      total.inserted += data.inserted;
+      total.duplicates += data.duplicateCount;
+      total.failed.push(...data.failed);
+    }
     submitBtn.style.display = "none";
     bulkUploadParsedRows = null;
     if (currentView === "buyers") loadbuyers();
+    await runBulkSend(batchId, previewEl, `
+      <b style="color:var(--success);">${total.inserted} buyer${total.inserted === 1 ? "" : "s"} imported</b>
+      (${rows.length} rows in file, ${total.duplicates} duplicate${total.duplicates === 1 ? "" : "s"} skipped, ${total.failed.length} failed).
+      ${total.failed.length ? `<ul style="margin:6px 0 0 18px;font-size:12.5px;">${total.failed.slice(0, 50).map((f) => `<li>Row ${f.row}: ${esc(f.error)}</li>`).join("")}</ul>` : ""}
+    `);
   } catch (err) {
-    errorEl.textContent = err.message;
+    errorEl.textContent = err.message + " — rows imported so far are saved. Check Bulk Upload History to send their pending messages.";
     submitBtn.disabled = false;
     submitBtn.textContent = "Import";
   }
 });
+
+async function postJson(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || data.error || `Request failed (${res.status}).`);
+  return data;
+}
+
+// Sends the queued e-mails / WhatsApps a few at a time, showing the counts saved in the database.
+async function runBulkSend(batchId, target, heading) {
+  const line = (label, on, d, p) => on
+    ? `<br>${label}: <b>${d[p + "_sent"]} sent</b>, ${d[p + "_failed"]} failed, ${d[p + "_pending"] + d[p + "_sending"]} pending`
+    : `<br><span style="color:var(--warning, #b8860b);">${label} is not configured on the server — ${d[p + "_pending"]} still pending.</span>`;
+  const show = (d, note) => {
+    target.innerHTML = `<div class="empty-state" style="text-align:left;padding:12px;">${heading}
+      ${d ? line("E-mail", d.mailEnabled, d, "mail") + line("WhatsApp", d.whatsappEnabled, d, "wa") : ""}
+      <br><b>${esc(note)}</b>
+      ${d && d.errors.length ? `<ul style="margin:6px 0 0 18px;font-size:12.5px;color:var(--error);">${d.errors.map((e) => `<li>
+        ${e.mail_status === "failed" ? `${esc(e.email)}: ${esc(e.mail_error)}` : ""}
+        ${e.wa_status === "failed" ? `${esc(e.phone)}: ${esc(e.wa_error)}` : ""}</li>`).join("")}</ul>` : ""}
+    </div>`;
+  };
+  show(null, "Sending… keep this tab open.");
+  try {
+    let d;
+    do {
+      d = await postJson(`/api/buyers/bulk/${batchId}/send`);
+      show(d, "Sending… keep this tab open.");
+    } while (d.remaining > 0 && !d.authError);
+    show(d, d.authError
+      ? "Stopped: the API key was rejected. Fix it, then use Retry in Bulk Upload History."
+      : "Finished. Failed ones can be retried from Bulk Upload History.");
+  } catch (err) {
+    show(null, `Paused: ${err.message} Resume from Bulk Upload History.`);
+  }
+}
 
 // ---------------------------------------------------------------------
 // Bulk Upload History — lists every batch ever imported via Bulk
@@ -1135,7 +1157,7 @@ function renderBulkHistoryList(batches) {
     <div class="table-scroll">
       <table>
         <thead>
-          <tr><th>Date</th><th>Source</th><th>Imported</th><th>Duplicates</th><th>Still in DB</th><th>Status</th><th></th></tr>
+          <tr><th>Date</th><th>Source</th><th>Imported</th><th>Duplicates</th><th>Still in DB</th><th>E-mail (sent / failed / pending)</th><th>WhatsApp (sent / failed / pending)</th><th>Status</th><th></th></tr>
         </thead>
         <tbody>
           ${batches.map((b) => `
@@ -1145,14 +1167,29 @@ function renderBulkHistoryList(batches) {
               <td>${b.inserted_count}</td>
               <td>${b.duplicate_count}</td>
               <td>${b.current_count}</td>
+              <td>${b.mail_sent} / ${b.mail_failed} / ${b.mail_pending}</td>
+              <td>${b.wa_sent} / ${b.wa_failed} / ${b.wa_pending}</td>
               <td>${b.reverted_at ? `Reverted (${b.reverted_count ?? 0} removed)` : "Active"}</td>
-              <td>${(!b.reverted_at && b.current_count > 0) ? `<button class="btn danger" data-batch="${esc(b.id)}">${ic('trash')} Revert</button>` : ""}</td>
+              <td>${(!b.reverted_at && b.current_count > 0) ? `<button class="btn danger" data-batch="${esc(b.id)}">${ic('trash')} Revert</button>` : ""}
+                ${b.mail_failed + b.mail_pending + b.wa_failed + b.wa_pending > 0 ? `<button class="btn" data-send="${esc(b.id)}">Send / Retry</button>` : ""}</td>
             </tr>
           `).join("")}
         </tbody>
       </table>
     </div>
   `;
+  body.querySelectorAll("button[data-send]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-send");
+      body.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      try {
+        await postJson(`/api/buyers/bulk/${id}/retry`);
+        await runBulkSend(id, body, "Sending this batch.");
+      } catch (err) {
+        body.innerHTML = `<div class="modal-error">${esc(err.message)}</div>`;
+      }
+    });
+  });
   body.querySelectorAll("button[data-batch]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const batchId = btn.getAttribute("data-batch");
