@@ -615,7 +615,7 @@ async function loadEditionForWhatsApp() {
     co_located_with: "Global Bhakti Fest", s: "2026-12-14", e: "2026-12-15" };
   try {
     const r = await pool.query(
-      "SELECT edition_number, event_name, timing, venue, co_located_with, to_char(start_date,'YYYY-MM-DD') AS s, to_char(end_date,'YYYY-MM-DD') AS e FROM mart_days_edition WHERE id = 1");
+      "SELECT edition_number, event_name, timing, venue, co_located_with, email_note, to_char(start_date,'YYYY-MM-DD') AS s, to_char(end_date,'YYYY-MM-DD') AS e FROM mart_days_edition WHERE id = 1");
     if (r.rows[0]) return r.rows[0];
   } catch (err) { console.error("edition read failed, using defaults:", err.message); }
   return fb;
@@ -719,6 +719,14 @@ function badgePdfUrl(urn) {
 }
 function isLikelyEmail(e) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || "").trim()); }
 
+// The badgedesk backend builds the same PDF it attaches to registration mails.
+// It can take a while to wake up on Render's free plan, hence the long timeout.
+async function fetchBadgePdf(urn) {
+  const r = await fetch(badgePdfUrl(urn), { signal: AbortSignal.timeout(35000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return Buffer.from(await r.arrayBuffer()).toString("base64");
+}
+
 async function sendMandrillWelcome({ urn, fullName, email }, ed) {
   const v = whatsappParamValues(fullName, urn, ed);
   const vars = {
@@ -733,21 +741,41 @@ async function sendMandrillWelcome({ urn, fullName, email }, ed) {
     global_merge_vars: Object.keys(vars).map((k) => ({ name: k, content: String(vars[k] || "") })),
     tags: ["bulk-upload"],
   };
-  const subject = cleanEnv(process.env.MAIL_SUBJECT) || `Your registration is confirmed - ${v.event}`;
-  const esc = (x) => String(x == null ? "" : x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  // Same wording and layout as the registration confirmation mail
+  // (ieml-badgedesk backend/services/email_templates.py). Keep the two in step.
+  const subject = cleanEnv(process.env.MAIL_SUBJECT) || `Registration Confirmed — ${ed.event_name} (${v.edition})`;
+  const esc = (x) => String(x == null ? "" : x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;" }[c]));
   const useTemplate = !!mandrillTemplate();
   if (useTemplate) {
     if (cleanEnv(process.env.MAIL_SUBJECT)) message.subject = subject;
   } else {
+    let pdf;
+    try {
+      pdf = await fetchBadgePdf(urn);
+    } catch (err) {
+      // The mail says the badge is attached, so don't send without it; Retry picks it up.
+      return { ok: false, error: `e-badge PDF not available (${err.message})` };
+    }
+    const note = esc(ed.email_note || "").replace(/\n/g, "<br>");
     message.subject = subject;
-    message.html = `<div style="font-family:Arial,sans-serif;font-size:15px;color:#222;line-height:1.55;max-width:560px">
-      <p>Dear ${esc(v.name)},</p>
-      <p>Thank you for registering for <b>${esc(v.event)}</b>.</p>
-      <p><b>Dates:</b> ${esc(v.dates)}${v.timing ? " (" + esc(v.timing) + ")" : ""}<br>
-      <b>Venue:</b> ${esc(v.venue)}<br>
-      <b>Your URN:</b> ${esc(urn)}</p>
-      <p><a href="${esc(vars.BADGE_URL)}" style="background:#6b1f5c;color:#fff;padding:10px 18px;text-decoration:none;border-radius:6px;display:inline-block">Download your e-badge</a></p>
-      <p>Please carry your e-badge to the venue.</p></div>`;
+    message.html = `<div style="font-family: Arial, Helvetica, sans-serif; color: #1a1d24; max-width: 600px; margin: 0 auto; line-height: 1.6;">
+      <p>Dear ${esc(String(fullName || "").trim() || "Guest")},</p>
+      <p>You are a registered participant for the <strong>${esc(v.edition)} of ${esc(ed.event_name)}</strong>,
+        scheduled to be held on <strong>${esc(v.dates)}</strong>${v.timing ? `, <strong>${esc(v.timing)}</strong>` : ""}, at
+        <strong>${esc(v.venue)}</strong>.</p>
+      ${v.co_located ? `<p>This edition is co-located with <strong>${esc(v.co_located)}</strong>.</p>` : ""}
+      <p style="background:#f2f3f6; border:1px dashed #cfd2da; border-radius:8px; padding:12px 16px;">
+        <strong>Your Registration Number (URN): ${esc(urn)}</strong></p>
+      <p>Your QR badge is attached with this email as an image. Kindly present this QR Code
+        at the Registration Desk to obtain your physical badge.</p>
+      <p>You may show the attached QR code directly from your phone or this email at the
+        desk — no separate app download is required.</p>
+      ${note ? `<p>${note}</p>` : ""}
+      <p>We look forward to welcoming you at ${esc(ed.event_name)}.</p>
+      <p style="color: #666c7a; font-size: 0.85rem; margin-top: 24px;">
+        This is an automated confirmation email. Please do not reply to this email.</p>
+    </div>`;
+    message.attachments = [{ type: "application/pdf", name: `${urn}-ebadge.pdf`, content: pdf }];
     delete message.merge_language;
     delete message.global_merge_vars;
   }
@@ -761,7 +789,7 @@ async function sendMandrillWelcome({ urn, fullName, email }, ed) {
     const r = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(20000),
       body: JSON.stringify(payload),
     });
     const t = await r.text().catch(() => "");
